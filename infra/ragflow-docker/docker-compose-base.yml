@@ -1,0 +1,72 @@
+services:
+  es01:
+    profiles:
+      - elasticsearch
+    image: elasticsearch:${STACK_VERSION}
+    container_name: agent-brain-ragflow-es
+    ports:
+      - "${ES_PORT:-1210}:9200"
+    volumes:
+      - esdata01:/usr/share/elasticsearch/data
+
+    env_file: .env
+    environment:
+      - node.name=es01
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - bootstrap.memory_lock=false
+      - discovery.type=single-node
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - cluster.routing.allocation.disk.watermark.low=5gb
+      - cluster.routing.allocation.disk.watermark.high=3gb
+      - cluster.routing.allocation.disk.watermark.flood_stage=2gb
+    mem_limit: ${MEM_LIMIT}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD-SHELL", "curl http://localhost:9200"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+    networks:
+      - ragflow
+    restart: on-failure
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-06-13T11-33-47Z
+    container_name: agent-brain-ragflow-minio
+    command: server --console-address ":9001" /data
+    ports:
+      - "${MINIO_PORT:-9410}:9000"
+      - "${MINIO_CONSOLE_PORT:-9011}:9001"
+
+    env_file: .env
+    environment:
+      - MINIO_ROOT_USER=${MINIO_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_PASSWORD}
+    volumes:
+      - minio_data:/data
+    networks:
+      - ragflow
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+volumes:
+  esdata01:
+    name: agent_brain_ragflow_esdata
+    driver: local
+  minio_data:
+    name: agent_brain_ragflow_minio
+    driver: local
+
+networks:
+  ragflow:
+    name: agent_brain_net
+    external: true

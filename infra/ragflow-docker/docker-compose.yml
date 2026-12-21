@@ -1,0 +1,33 @@
+name: agent-brain-ragflow
+
+include:
+  - ./docker-compose-base.yml
+
+services:
+  ragflow-cpu:
+    profiles:
+      - cpu
+    image: ${RAGFLOW_IMAGE}
+    container_name: agent-brain-ragflow-server
+    ports:
+      - "${SVR_WEB_HTTP_PORT:-9380}:80"
+    volumes:
+      - ./ragflow-logs:/ragflow/logs
+      - ./nginx/ragflow.conf:/etc/nginx/conf.d/ragflow.conf
+      - ./nginx/proxy.conf:/etc/nginx/proxy.conf
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./service_conf.yaml.template:/ragflow/conf/service_conf.yaml.template
+      - ./entrypoint.sh:/ragflow/entrypoint.sh
+    env_file: .env
+    depends_on:
+      es01:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - ragflow
+
+    restart: on-failure
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+

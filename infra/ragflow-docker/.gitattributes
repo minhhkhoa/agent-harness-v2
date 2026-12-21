@@ -1,0 +1,2 @@
+# //- ep Git luon giu dinh dang LF cho tat ca file shell script (.sh) trong thu muc ragflow-docker
+*.sh text eol=lf
