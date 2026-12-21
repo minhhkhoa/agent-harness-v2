@@ -27,7 +27,7 @@
 - [ ] `POST /api/agent/stream` (SSE real-time)
 - [ ] `POST /v1/chat/completions` & `GET /v1/models` (OpenAI-compatible)
 - [ ] `_session_has_history` & `_select_new_messages` (chống nhân đôi lịch sử khi client OpenAI gửi lại full `messages[]`)
-- [ ] `PromptBuilder` Jinja2 (`base_agent.jinja2`, channel persona, múi giờ `Asia/Ho_Chi_Minh`)
+- [ ] `PromptBuilder` Jinja2 (`base_agent.jinja2`, channel persona, múi giờ động từ `DEFAULT_TIMEZONE` trong `.env` / `ExecutionContext.timezone`)
 - [ ] `RedactedThinkingBuffer` lọc `<think>...</think>`, `<|channel>thought...`
 - [ ] `clean_voice_stream_seg` (làm sạch text cho chế độ Voice/TTS stream)
 - [ ] `format_step_info` (lấy tên/mô tả tool thân thiện từ metadata Redis)
@@ -43,7 +43,7 @@
 
 ## 5. Tools & Image Pipeline (Slice 4)
 - [ ] `calculate_math` dùng AST parser (cấm `eval()`)
-- [ ] `get_current_time` & `calculate_relative_date` (`Asia/Ho_Chi_Minh`)
+- [ ] `get_current_time` & `calculate_relative_date` (nhận múi giờ động từ `ExecutionContext.timezone` / `DEFAULT_TIMEZONE`)
 - [ ] `search_web` (Tavily + DuckDuckGo fallback) & `fetch_web_page(url)`
 - [ ] `analyze_image` + chống **SSRF** (chặn private/tunnel URL) + validate mime & nén ảnh + `resolve_image_to_data_uri` + `format_safe_image_history_text`
 - [ ] Declarative HTTP Tools mode `PROXY` (header `X-Tenant-Id`, `X-Staff-Id`, `x-session-id`, `x-tool-call-id`) & mode `DIRECT`
@@ -55,7 +55,7 @@
 - [ ] Router 3 tầng không tốn LLM: Regex + BM25 + Vocab Extractor động từ Redis
 - [ ] Đủ 7 intent: `CHITCHAT`, `MATH`, `DATE`, `KNOWLEDGE`, `ACTION`, `IMAGE_ANALYSIS`, `COMPLEX`
 - [ ] `resolve_tool_routing_role`
-- [ ] Xử lý tiếng Việt: `strip_accents`, `extract_active_clauses` (mệnh đề phủ định), `detect_generic_entity`
+- [ ] Xử lý đa ngôn ngữ (bao gồm tiếng Việt, tiếng Anh và mở rộng qua locale/metadata): chuẩn hóa dấu khi cần (`strip_accents`), `extract_active_clauses` (mệnh đề phủ định), `detect_generic_entity`
 - [ ] Dialogue state: `_has_pending_confirmation`, `_check_dialogue_state_continuation`, `_check_inquiry_dominance`
 - [ ] *(Mới v2)* RBAC lọc thêm ở tầng Tool (`read` / `write` / `destructive`)
 

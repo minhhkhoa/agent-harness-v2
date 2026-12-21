@@ -37,6 +37,7 @@ class ChatRequest(BaseModel):
     is_staff: bool = False
     allowed_agent_ids: list[str] | None = None
     channel: str = "api"
+    timezone: str | None = None
     message: str = Field(..., min_length=1)
     history: list[ChatMessage] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)

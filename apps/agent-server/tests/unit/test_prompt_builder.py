@@ -1,4 +1,4 @@
-#//- kiểm thử đơn vị cho PromptBuilder, channel persona và chuyển đổi múi giờ việt nam
+#//- kiểm thử đơn vị cho PromptBuilder, channel persona và chuyển đổi múi giờ cấu hình động
 from datetime import datetime, timezone
 
 from app.core.context import ExecutionContext
@@ -6,9 +6,9 @@ from app.core.schemas import AgentMetadata
 from app.prompts import DEFAULT_CHANNEL_PERSONAS, PromptBuilder, PromptBuildInput
 
 
-def test_prompt_builder_renders_core_context_and_vietnam_time() -> None:
-    #//- xác nhận utc được quy đổi đúng sang Asia/Ho_Chi_Minh (utc+7) và render đủ trường
-    builder = PromptBuilder()
+def test_prompt_builder_renders_core_context_and_dynamic_timezone() -> None:
+    #//- xác nhận utc được quy đổi đúng sang múi giờ truyền vào hoặc default_timezone từ env
+    builder = PromptBuilder(default_timezone="Asia/Ho_Chi_Minh")
     utc_time = datetime(2026, 5, 10, 17, 30, 0, tzinfo=timezone.utc)
     result = builder.build(
         PromptBuildInput(
@@ -28,10 +28,37 @@ def test_prompt_builder_renders_core_context_and_vietnam_time() -> None:
     assert "proj_alpha" in result
     assert "loc_01" in result
     assert "web" in result
+    assert "Asia/Ho_Chi_Minh" in result
     assert "11/05/2026 00:30:00 (UTC+7)" in result
     assert DEFAULT_CHANNEL_PERSONAS["web"] in result
     assert "Luôn trả lời ngắn gọn, trung thực." in result
     assert "- Ưu tiên tiếng Việt có dấu." in result
+
+
+def test_prompt_builder_overrides_timezone_from_context_and_fallbacks_safely() -> None:
+    #//- xác nhận context.timezone ghi đè default_timezone và fallback utc khi gặp tên múi giờ lỗi
+    builder = PromptBuilder(default_timezone="Asia/Ho_Chi_Minh")
+    agent = AgentMetadata(id="agent_intl", name="Global Assistant")
+    utc_time = datetime(2026, 5, 10, 17, 30, 0, tzinfo=timezone.utc)
+
+    ny_ctx = ExecutionContext(project_code="global", channel="api", timezone="America/New_York")
+    ny_prompt = builder.from_agent_and_context(agent, ny_ctx, now=utc_time)
+    assert "America/New_York" in ny_prompt
+    assert "10/05/2026 13:30:00 (UTC-4)" in ny_prompt
+
+    invalid_ctx = ExecutionContext(project_code="global", channel="api", timezone="Invalid/Zone")
+    fallback_prompt = builder.from_agent_and_context(agent, invalid_ctx, now=utc_time)
+    assert "Asia/Ho_Chi_Minh" in fallback_prompt
+    assert "11/05/2026 00:30:00 (UTC+7)" in fallback_prompt
+
+    utc_builder = PromptBuilder()
+    utc_prompt = utc_builder.from_agent_and_context(
+        agent,
+        ExecutionContext(project_code="global", channel="api"),
+        now=utc_time,
+    )
+    assert "(UTC)" in utc_prompt
+    assert "10/05/2026 17:30:00 (UTC+0)" in utc_prompt
 
 
 def test_prompt_builder_supports_channel_persona_override_and_voice_default() -> None:

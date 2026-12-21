@@ -33,7 +33,7 @@ Mô tả vai trò: {{ agent_description }}
 - Dự án: {{ project_code }}
 - Tenant: {{ tenant_id }}
 - Kênh giao tiếp: {{ channel }}
-- Thời gian hiện tại (Asia/Ho_Chi_Minh): {{ current_time }}
+- Thời gian hiện tại ({{ timezone }}): {{ current_time }}
 </runtime_context>
 
 {% if system_prompt -%}

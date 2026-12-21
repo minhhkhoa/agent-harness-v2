@@ -41,7 +41,7 @@ def _build_lifespan(app_settings: Settings):
 
         trace_store = InMemoryTraceStore()
         app.state.trace_store = trace_store
-        prompt_builder = PromptBuilder()
+        prompt_builder = PromptBuilder(default_timezone=app_settings.default_timezone)
         app.state.prompt_builder = prompt_builder
 
         tiers = load_llm_tiers_from_settings(app_settings)

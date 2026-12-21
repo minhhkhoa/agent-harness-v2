@@ -21,6 +21,10 @@ class ExecutionContext(BaseModel):
     session_id: str = Field(default_factory=lambda: uuid4().hex, description="mã phiên hội thoại")
     trace_id: str = Field(default_factory=lambda: uuid4().hex, description="mã truy vết lượt chạy")
     channel: str = Field(default="api", description="kênh gọi vào như web, app, api, voice")
+    timezone: str | None = Field(
+        default=None,
+        description="múi giờ iana tùy chọn do service gọi lên truyền (vd: Asia/Ho_Chi_Minh, America/New_York)",
+    )
 
     @field_validator("project_code", mode="before")
     @classmethod

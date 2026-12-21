@@ -60,7 +60,7 @@ def format_step_info(
     #//- hỗ trợ tên step mặc định của runtime bằng cách chuyển snake_case sang nhãn dễ đọc
     default_labels: dict[str, tuple[str, str]] = {
         "resolve_agent": ("Chọn agent & kiểm tra quyền", "Tra cứu metadata agent trong Redis và áp RBAC 3 tầng."),
-        "build_prompt": ("Xây dựng system prompt", "Render template Jinja2 theo kênh và múi giờ Việt Nam."),
+        "build_prompt": ("Xây dựng system prompt", "Render template Jinja2 theo kênh và múi giờ cấu hình động."),
         "llm_invoke": ("Gọi LLM (sync)", "Gọi LLMGateway 3 tầng fallback và lọc nội dung suy luận."),
         "llm_stream": ("Gọi LLM (stream)", "Stream SSE qua RedactedThinkingBuffer theo thời gian thực."),
     }

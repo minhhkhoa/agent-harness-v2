@@ -17,6 +17,10 @@ class Settings(BaseSettings):
 
     app_env: str = Field(default="local", description="môi trường chạy hiện tại")
     service_name: str = Field(default="agent-server", description="tên dịch vụ")
+    default_timezone: str = Field(
+        default="UTC",
+        description="múi giờ mặc định chuẩn iana khi request không gửi timezone riêng",
+    )
 
     #//- các secret và chuỗi kết nối bắt buộc nạp từ môi trường, không gán default nguy hiểm
     api_key: str | None = Field(default=None, description="api key bảo vệ endpoint nội bộ")

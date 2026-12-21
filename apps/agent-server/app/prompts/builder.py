@@ -1,7 +1,7 @@
-#//- xây dựng system prompt động bằng jinja2 kèm channel persona và múi giờ việt nam
+#//- xây dựng system prompt động bằng jinja2 kèm channel persona và múi giờ cấu hình động
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field
@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from app.core.context import ExecutionContext
 from app.core.schemas import AgentMetadata
 
-VIETNAM_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+DEFAULT_TIMEZONE_FALLBACK = "UTC"
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 #//- định nghĩa hướng dẫn phong cách chung theo kênh, không gắn domain nghiệp vụ cụ thể
@@ -46,18 +46,46 @@ class PromptBuildInput(BaseModel):
     channel: str = "api"
     channel_persona_override: str | None = None
     extra_instructions: list[str] = Field(default_factory=list)
+    timezone: str | None = None
     now: datetime | None = None
 
 
-def _format_vietnam_time(now: datetime | None) -> str:
-    #//- chuyển thời điểm sang múi giờ việt nam và định dạng dễ hiểu cho llm
-    current = now if now is not None else datetime.now(tz=VIETNAM_TZ)
+def _resolve_timezone(tz_name: str | None, fallback: str = DEFAULT_TIMEZONE_FALLBACK) -> tuple[str, ZoneInfo]:
+    #//- chuẩn hóa múi giờ iana; ưu tiên giá trị truyền vào, sau đó tới default env và cuối cùng là utc
+    for candidate in (tz_name, fallback, DEFAULT_TIMEZONE_FALLBACK):
+        cleaned = (candidate or "").strip()
+        if not cleaned:
+            continue
+        try:
+            return cleaned, ZoneInfo(cleaned)
+        except ZoneInfoNotFoundError:
+            continue
+    return DEFAULT_TIMEZONE_FALLBACK, ZoneInfo(DEFAULT_TIMEZONE_FALLBACK)
+
+
+def _format_utc_offset(dt: datetime) -> str:
+    #//- tính chuỗi offset utc động theo múi giờ thực tế (vd: UTC+7, UTC-4, UTC+0)
+    offset = dt.utcoffset()
+    if offset is None:
+        return "UTC+0"
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    abs_minutes = abs(total_minutes)
+    hours, minutes = divmod(abs_minutes, 60)
+    if minutes:
+        return f"UTC{sign}{hours}:{minutes:02d}"
+    return f"UTC{sign}{hours}"
+
+
+def _format_localized_time(now: datetime | None, tz: ZoneInfo) -> str:
+    #//- chuyển thời điểm sang múi giờ mục tiêu và định dạng kèm offset utc động
+    current = now if now is not None else datetime.now(tz=tz)
     if current.tzinfo is None:
-        current = current.replace(tzinfo=VIETNAM_TZ)
+        current = current.replace(tzinfo=tz)
     else:
-        current = current.astimezone(VIETNAM_TZ)
+        current = current.astimezone(tz)
     weekday = _WEEKDAY_VI[current.weekday()]
-    return f"{weekday}, {current.strftime('%d/%m/%Y %H:%M:%S')} (UTC+7)"
+    return f"{weekday}, {current.strftime('%d/%m/%Y %H:%M:%S')} ({_format_utc_offset(current)})"
 
 
 def _collapse_blank_lines(text: str) -> str:
@@ -76,8 +104,13 @@ def _collapse_blank_lines(text: str) -> str:
 
 class PromptBuilder:
     #//- bộ render system prompt từ template jinja2 dùng chung cho toàn bộ execution pipeline
-    def __init__(self, templates_dir: Path | None = None, template_name: str = "base_agent.jinja2") -> None:
-        #//- khởi tạo môi trường jinja2 trỏ tới thư mục template mặc định hoặc custom khi test
+    def __init__(
+        self,
+        templates_dir: Path | None = None,
+        template_name: str = "base_agent.jinja2",
+        default_timezone: str = DEFAULT_TIMEZONE_FALLBACK,
+    ) -> None:
+        #//- khởi tạo môi trường jinja2 và múi giờ mặc định lấy từ cấu hình môi trường
         resolved_dir = templates_dir if templates_dir is not None else TEMPLATES_DIR
         self._env = Environment(
             loader=FileSystemLoader(str(resolved_dir)),
@@ -86,6 +119,7 @@ class PromptBuilder:
             lstrip_blocks=False,
         )
         self._template_name = template_name
+        self._default_timezone, _ = _resolve_timezone(default_timezone)
 
     def resolve_channel_persona(self, channel: str, override: str | None = None) -> str:
         #//- ưu tiên persona override từ metadata agent, nếu không có thì tra map mặc định theo kênh
@@ -98,6 +132,7 @@ class PromptBuilder:
         #//- render template với đầy đủ ngữ cảnh vận hành và làm gọn dòng trống
         template = self._env.get_template(self._template_name)
         channel = (data.channel or "api").strip().lower() or "api"
+        tz_name, tz_info = _resolve_timezone(data.timezone, fallback=self._default_timezone)
         rendered = template.render(
             agent_name=data.agent_name.strip(),
             agent_description=data.agent_description.strip(),
@@ -106,7 +141,8 @@ class PromptBuilder:
             tenant_id=(data.tenant_id or "default").strip() or "default",
             channel=channel,
             channel_instruction=self.resolve_channel_persona(channel, data.channel_persona_override),
-            current_time=_format_vietnam_time(data.now),
+            timezone=tz_name,
+            current_time=_format_localized_time(data.now, tz_info),
             extra_instructions=[item.strip() for item in data.extra_instructions if item and item.strip()],
         )
         return _collapse_blank_lines(rendered)
@@ -136,6 +172,7 @@ class PromptBuilder:
                 channel=context.channel,
                 channel_persona_override=override,
                 extra_instructions=extra_instructions or [],
+                timezone=context.timezone,
                 now=now,
             )
         )

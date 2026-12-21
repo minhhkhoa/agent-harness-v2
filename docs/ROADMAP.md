@@ -45,7 +45,7 @@
 ### Slice 2 — Execution Pipeline (Sync/Stream/OpenAI-Compat), Prompts & Trace Cơ Bản
 
 - **Phạm vi:**
-  - `PromptBuilder` (Jinja2 `base_agent.jinja2`, channel persona, múi giờ `Asia/Ho_Chi_Minh`).
+  - `PromptBuilder` (Jinja2 `base_agent.jinja2`, channel persona, múi giờ động qua `DEFAULT_TIMEZONE` trong `.env` và cho phép override theo `ExecutionContext.timezone` từ service gọi lên).
   - `RedactedThinkingBuffer` lọc `<think>...</think>`, `<|channel>thought...` real-time + `clean_voice_stream_seg` (làm sạch text cho chế độ Voice/TTS stream).
   - 1 pipeline chung cho `POST /api/agent/chat`, `POST /api/agent/stream` (SSE), `POST /v1/chat/completions`, `GET /v1/models` (kèm `_session_has_history` & `_select_new_messages` để tránh nhân đôi lịch sử khi client OpenAI gửi lại full `messages[]`).
   - Trace cơ bản + `format_step_info` (đọc tên/mô tả step từ metadata Redis) + `/logs` (có auth riêng + raw console logs + SSE log stream) + `/playground` bản gọn.
@@ -70,7 +70,7 @@
 
 ### Slice 5 — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
 
-- **Phạm vi:** Intent Router không tốn LLM (Regex + BM25 + Vocab Extractor động từ Redis, kèm `resolve_tool_routing_role`) phân loại 7 nhóm intent (`CHITCHAT`, `MATH`, `DATE`, `KNOWLEDGE`, `ACTION`, `IMAGE_ANALYSIS`, `COMPLEX`). Bao gồm xử lý ngôn ngữ tiếng Việt (`strip_accents`, **xử lý mệnh đề phủ định** `extract_active_clauses`, phát hiện entity, **chờ xác nhận** `_has_pending_confirmation`, **nối mạch hội thoại** `_check_dialogue_state_continuation`, phân biệt hỏi vs hành động `_check_inquiry_dominance`), Dynamic Tool Selector, lọc thêm RBAC tầng Tool.
+- **Phạm vi:** Intent Router không tốn LLM (Regex + BM25 + Vocab Extractor động từ Redis, kèm `resolve_tool_routing_role`) phân loại 7 nhóm intent (`CHITCHAT`, `MATH`, `DATE`, `KNOWLEDGE`, `ACTION`, `IMAGE_ANALYSIS`, `COMPLEX`). Thiết kế hỗ trợ **đa quốc gia / đa ngôn ngữ** (không khóa cứng riêng tiếng Việt): chuẩn hóa text theo locale (vd: `strip_accents` khi dùng ngôn ngữ có dấu), **xử lý mệnh đề phủ định** `extract_active_clauses` theo rule ngôn ngữ cấu hình động, phát hiện entity, **chờ xác nhận** `_has_pending_confirmation`, **nối mạch hội thoại** `_check_dialogue_state_continuation`, phân biệt hỏi vs hành động `_check_inquiry_dominance`, Dynamic Tool Selector, lọc thêm RBAC tầng Tool.
 - **Test nghiệm thu:** Đủ test 7 nhóm intent; latency router < 15ms/câu; user quyền thấp không thấy tool `write`/`destructive`.
 
 ### Slice 6 — Feedback Loop, Golden Dataset Export & Eval Suite v1

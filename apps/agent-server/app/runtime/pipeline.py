@@ -90,6 +90,7 @@ class ExecutionPipeline:
             allowed_agent_ids=req.allowed_agent_ids,
             session_id=req.session_id,
             channel=req.channel,
+            timezone=req.timezone,
         )
 
     def _require_llm_gateway(self) -> LLMGateway:
