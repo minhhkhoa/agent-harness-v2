@@ -1,0 +1,20 @@
+#//- biến môi trường thật và secret
+.env
+.env.*
+!.env.example
+
+#//- python cache và virtualenv
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+#//- file tạm hệ điều hành và ide
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
