@@ -39,13 +39,14 @@ async def test_gateway_falls_back_tier1_to_tier2_to_tier3() -> None:
             raise RuntimeError("tier2 unavailable")
         return LLMResponse(content="ok from tier3", model=tier.model)
 
-    gateway = TieredLLMGateway(_sample_tiers(), invoker=fake_invoker)
+    gateway = TieredLLMGateway(_sample_tiers(), invoker=fake_invoker, retry_backoff_seconds=0.0)
     response = await gateway.invoke(
         messages=[{"role": "user", "content": "hi"}],
         tools=None,
         context=_sample_ctx(),
     )
-    assert called == ["tier1", "tier2", "tier3"]
+    #//- tier1 ném TimeoutError (tạm thời) nên retry 1 lần trước khi sang tier2; tier2 RuntimeError sang thẳng tier3
+    assert called == ["tier1", "tier1", "tier2", "tier3"]
     assert response.tier_name == "tier3"
     assert response.content == "ok from tier3"
 
@@ -130,7 +131,7 @@ async def test_gateway_stream_falls_back_before_emitting_and_raises_after_emitti
         yield LLMChunk(delta="chào", model=tier.model)
         yield LLMChunk(done=True, model=tier.model)
 
-    gateway = TieredLLMGateway(_sample_tiers()[:2], stream_invoker=fake_stream_ok)
+    gateway = TieredLLMGateway(_sample_tiers()[:2], stream_invoker=fake_stream_ok, retry_backoff_seconds=0.0)
     chunks = [
         chunk
         async for chunk in gateway.stream(
@@ -139,7 +140,8 @@ async def test_gateway_stream_falls_back_before_emitting_and_raises_after_emitti
             context=_sample_ctx(),
         )
     ]
-    assert called == ["tier1", "tier2"]
+    #//- tier1 TimeoutError nên retry 1 lần trước khi fallback sang tier2
+    assert called == ["tier1", "tier1", "tier2"]
     assert "".join(c.delta for c in chunks) == "Xin chào"
     assert chunks[0].tier_name == "tier2"
 
@@ -176,3 +178,98 @@ async def test_gateway_stream_raises_when_all_tiers_fail() -> None:
             context=_sample_ctx(),
         ):
             pass
+
+
+async def test_gateway_retries_transient_error_before_fallback() -> None:
+    #//- lỗi tạm thời lần 1 trên tier 1 phải retry ngay trên tier 1 và thành công mà không fallback sớm
+    calls: list[str] = []
+
+    async def flaky_invoker(tier: LLMProviderConfig, _messages, _tools) -> LLMResponse:
+        calls.append(tier.name)
+        if tier.name == "tier1" and len(calls) == 1:
+            raise TimeoutError("transient timeout")
+        return LLMResponse(content="recovered on tier1", model=tier.model)
+
+    gateway = TieredLLMGateway(
+        _sample_tiers()[:2],
+        invoker=flaky_invoker,
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+    )
+    response = await gateway.invoke(
+        messages=[{"role": "user", "content": "hi"}],
+        tools=None,
+        context=_sample_ctx(),
+    )
+    assert calls == ["tier1", "tier1"]
+    assert response.tier_name == "tier1"
+    assert response.content == "recovered on tier1"
+
+
+async def test_gateway_retries_exhausted_or_permanent_error_falls_back_tier2() -> None:
+    #//- lỗi vĩnh viễn không retry trên tier 1 mà fallback thẳng sang tier 2
+    perm_calls: list[str] = []
+
+    async def perm_invoker(tier: LLMProviderConfig, _messages, _tools) -> LLMResponse:
+        perm_calls.append(tier.name)
+        if tier.name == "tier1":
+            raise ValueError("invalid request payload")
+        return LLMResponse(content="ok tier2", model=tier.model)
+
+    gateway_perm = TieredLLMGateway(
+        _sample_tiers()[:2],
+        invoker=perm_invoker,
+        max_retries=2,
+        retry_backoff_seconds=0.0,
+    )
+    res_perm = await gateway_perm.invoke([{"role": "user", "content": "hi"}], None, _sample_ctx())
+    assert perm_calls == ["tier1", "tier2"]
+    assert res_perm.tier_name == "tier2"
+
+    #//- lỗi tạm thời hết số lượt retry trên tier 1 mới fallback sang tier 2
+    retry_calls: list[str] = []
+
+    async def timeout_invoker(tier: LLMProviderConfig, _messages, _tools) -> LLMResponse:
+        retry_calls.append(tier.name)
+        if tier.name == "tier1":
+            raise TimeoutError("still timing out")
+        return LLMResponse(content="ok tier2 after retries", model=tier.model)
+
+    gateway_retry = TieredLLMGateway(
+        _sample_tiers()[:2],
+        invoker=timeout_invoker,
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+    )
+    res_retry = await gateway_retry.invoke([{"role": "user", "content": "hi"}], None, _sample_ctx())
+    assert retry_calls == ["tier1", "tier1", "tier2"]
+    assert res_retry.tier_name == "tier2"
+
+
+async def test_gateway_caches_clients_and_aclose_shuts_them_down() -> None:
+    #//- kiểm tra cache AsyncOpenAI client theo tier và aclose() đóng sạch toàn bộ client đã cache
+    gateway = TieredLLMGateway(_sample_tiers()[:2])
+    tier1, tier2 = _sample_tiers()[:2]
+
+    c1_a = gateway._get_or_create_client(tier1)
+    c1_b = gateway._get_or_create_client(tier1)
+    c2 = gateway._get_or_create_client(tier2)
+
+    assert c1_a is c1_b
+    assert c1_a is not c2
+    assert len(gateway._clients) == 2
+
+    closed: list[str] = []
+
+    async def fake_close_1() -> None:
+        closed.append("tier1")
+
+    async def fake_close_2() -> None:
+        closed.append("tier2")
+
+    c1_a.close = fake_close_1  # type: ignore[method-assign]
+    c2.close = fake_close_2  # type: ignore[method-assign]
+
+    await gateway.aclose()
+    assert len(gateway._clients) == 0
+    assert closed == ["tier1", "tier2"]

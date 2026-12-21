@@ -1,6 +1,7 @@
 #//- export các công cụ lọc suy luận, trace cơ bản và làm sạch text voice của tầng observability
 from app.observability.log_buffer import InMemoryLogBuffer, LogEntry, RingBufferLogHandler
 from app.observability.thinking_redactor import (
+    ORPHAN_JUNK_TAGS,
     RedactedThinkingBuffer,
     clean_voice_stream_seg,
     strip_thinking_tags,
@@ -16,6 +17,7 @@ __all__ = [
     "InMemoryLogBuffer",
     "InMemoryTraceStore",
     "LogEntry",
+    "ORPHAN_JUNK_TAGS",
     "RedactedThinkingBuffer",
     "RingBufferLogHandler",
     "TraceRecord",

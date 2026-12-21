@@ -1,9 +1,16 @@
-#//- triển khai TieredLLMGateway hỗ trợ fallback 3 tầng và tự động recover tool call
+#//- triển khai TieredLLMGateway hỗ trợ fallback 3 tầng, retry lỗi tạm thời, cache client và recover tool call
+import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    RateLimitError,
+)
 
 from app.core.config import Settings
 from app.core.context import ExecutionContext
@@ -58,17 +65,61 @@ def _extract_tool_names(tools: list[dict[str, Any]] | None) -> set[str]:
     return {name for name in names if name}
 
 
+_RETRYABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    RateLimitError,
+    APITimeoutError,
+    APIConnectionError,
+    InternalServerError,
+    TimeoutError,
+)
+
+
+def _is_retryable_error(exc: BaseException) -> bool:
+    #//- xác định lỗi mạng/timeout/rate-limit/5xx tạm thời có thể retry ngắn ngay trên tier hiện tại
+    return isinstance(exc, _RETRYABLE_EXCEPTIONS)
+
+
+def _tier_cache_key(tier: LLMProviderConfig) -> tuple[str, str | None, str, float]:
+    #//- tạo khóa cache ổn định cho AsyncOpenAI client theo đúng thông số kết nối của tier
+    return (tier.name, tier.base_url, tier.api_key, tier.timeout_seconds)
+
+
 class TieredLLMGateway:
-    #//- cổng gọi llm có fallback tuần tự giữa các tier và tự khôi phục tool call từ text
+    #//- cổng gọi llm có fallback tuần tự giữa các tier, retry ngắn lỗi tạm thời và cache connection pool
     def __init__(
         self,
         tiers: list[LLMProviderConfig],
         invoker: TierInvoker | None = None,
         stream_invoker: StreamTierInvoker | None = None,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.2,
     ) -> None:
         self._tiers = list(tiers)
         self._invoker = invoker or self._default_openai_invoke
         self._stream_invoker = stream_invoker or self._default_openai_stream
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff_seconds = max(0.0, retry_backoff_seconds)
+        self._clients: dict[tuple[str, str | None, str, float], AsyncOpenAI] = {}
+
+    def _get_or_create_client(self, tier: LLMProviderConfig) -> AsyncOpenAI:
+        #//- tái sử dụng AsyncOpenAI client theo tier để tận dụng http connection pool
+        key = _tier_cache_key(tier)
+        client = self._clients.get(key)
+        if client is None:
+            client = AsyncOpenAI(
+                api_key=tier.api_key,
+                base_url=tier.base_url,
+                timeout=tier.timeout_seconds,
+            )
+            self._clients[key] = client
+        return client
+
+    async def aclose(self) -> None:
+        #//- đóng sạch toàn bộ AsyncOpenAI client đã cache khi server shutdown
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for client in clients:
+            await client.close()
 
     async def _default_openai_invoke(
         self,
@@ -76,48 +127,41 @@ class TieredLLMGateway:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
     ) -> LLMResponse:
-        #//- gọi endpoint tương thích openai bằng AsyncOpenAI theo cấu hình của từng tier
-        client = AsyncOpenAI(
-            api_key=tier.api_key,
-            base_url=tier.base_url,
-            timeout=tier.timeout_seconds,
-        )
-        try:
-            kwargs: dict[str, Any] = {
-                "model": tier.model,
-                "messages": messages,
-            }
-            if tools:
-                kwargs["tools"] = tools
-            completion = await client.chat.completions.create(**kwargs)
-            choice = completion.choices[0].message
-            tool_calls: list[ToolCallRecord] = []
-            for tc in choice.tool_calls or []:
-                raw_args = tc.function.arguments or "{}"
-                try:
-                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else {}
-                except json.JSONDecodeError:
-                    parsed_args = {}
-                tool_calls.append(
-                    ToolCallRecord(
-                        id=tc.id or "",
-                        name=tc.function.name,
-                        arguments=parsed_args if isinstance(parsed_args, dict) else {},
-                        recovered=False,
-                    )
+        #//- gọi endpoint tương thích openai bằng client đã cache theo từng tier
+        client = self._get_or_create_client(tier)
+        kwargs: dict[str, Any] = {
+            "model": tier.model,
+            "messages": messages,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        completion = await client.chat.completions.create(**kwargs)
+        choice = completion.choices[0].message
+        tool_calls: list[ToolCallRecord] = []
+        for tc in choice.tool_calls or []:
+            raw_args = tc.function.arguments or "{}"
+            try:
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else {}
+            except json.JSONDecodeError:
+                parsed_args = {}
+            tool_calls.append(
+                ToolCallRecord(
+                    id=tc.id or "",
+                    name=tc.function.name,
+                    arguments=parsed_args if isinstance(parsed_args, dict) else {},
+                    recovered=False,
                 )
-            usage = completion.usage
-            return LLMResponse(
-                content=choice.content or "",
-                tool_calls=tool_calls,
-                model=completion.model or tier.model,
-                tier_name=tier.name,
-                prompt_tokens=usage.prompt_tokens if usage else 0,
-                completion_tokens=usage.completion_tokens if usage else 0,
-                total_tokens=usage.total_tokens if usage else 0,
             )
-        finally:
-            await client.close()
+        usage = completion.usage
+        return LLMResponse(
+            content=choice.content or "",
+            tool_calls=tool_calls,
+            model=completion.model or tier.model,
+            tier_name=tier.name,
+            prompt_tokens=usage.prompt_tokens if usage else 0,
+            completion_tokens=usage.completion_tokens if usage else 0,
+            total_tokens=usage.total_tokens if usage else 0,
+        )
 
     async def invoke(
         self,
@@ -126,7 +170,7 @@ class TieredLLMGateway:
         context: ExecutionContext,
         feature: str = "default",
     ) -> LLMResponse:
-        #//- thử lần lượt từng tier, nếu tất cả lỗi thì ném LLMGatewayError rõ ràng
+        #//- retry ngắn lỗi tạm thời ngay trên tier hiện tại rồi mới fallback sang tier kế tiếp
         if not self._tiers:
             raise LLMGatewayError("no llm tiers configured")
 
@@ -134,15 +178,21 @@ class TieredLLMGateway:
         allowed_tools = _extract_tool_names(tools)
 
         for tier in self._tiers:
-            try:
-                response = await self._invoker(tier, messages, tools)
-                if not response.tool_calls and response.content and allowed_tools:
-                    recovered = recover_tool_calls(response.content, allowed_tools)
-                    if recovered:
-                        response = response.model_copy(update={"tool_calls": recovered})
-                return response.model_copy(update={"tier_name": tier.name})
-            except Exception as exc:
-                errors.append(f"{tier.name}({tier.model}): {type(exc).__name__}: {exc}")
+            for attempt in range(self._max_retries + 1):
+                try:
+                    response = await self._invoker(tier, messages, tools)
+                    if not response.tool_calls and response.content and allowed_tools:
+                        recovered = recover_tool_calls(response.content, allowed_tools)
+                        if recovered:
+                            response = response.model_copy(update={"tool_calls": recovered})
+                    return response.model_copy(update={"tier_name": tier.name})
+                except Exception as exc:
+                    errors.append(f"{tier.name}({tier.model})[try={attempt + 1}]: {type(exc).__name__}: {exc}")
+                    if _is_retryable_error(exc) and attempt < self._max_retries:
+                        if self._retry_backoff_seconds > 0:
+                            await asyncio.sleep(self._retry_backoff_seconds * (attempt + 1))
+                        continue
+                    break
 
         raise LLMGatewayError(
             f"all llm tiers failed for project '{context.project_code}' feature '{feature}': "
@@ -155,40 +205,33 @@ class TieredLLMGateway:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
     ) -> AsyncIterator[LLMChunk]:
-        #//- gọi endpoint tương thích openai với stream=true để phát từng token theo thời gian thực
-        client = AsyncOpenAI(
-            api_key=tier.api_key,
-            base_url=tier.base_url,
-            timeout=tier.timeout_seconds,
-        )
-        try:
-            kwargs: dict[str, Any] = {
-                "model": tier.model,
-                "messages": messages,
-                "stream": True,
-            }
-            if tools:
-                kwargs["tools"] = tools
-            stream = await client.chat.completions.create(**kwargs)
-            last_model = tier.model
-            async for event in stream:
-                if getattr(event, "model", None):
-                    last_model = event.model
-                choices = getattr(event, "choices", None) or []
-                if not choices:
-                    continue
-                delta = getattr(choices[0], "delta", None)
-                content = getattr(delta, "content", None) if delta is not None else None
-                if content:
-                    yield LLMChunk(
-                        delta=content,
-                        tier_name=tier.name,
-                        model=last_model,
-                        done=False,
-                    )
-            yield LLMChunk(delta="", tier_name=tier.name, model=last_model, done=True)
-        finally:
-            await client.close()
+        #//- gọi endpoint tương thích openai với stream=true bằng client đã cache theo tier
+        client = self._get_or_create_client(tier)
+        kwargs: dict[str, Any] = {
+            "model": tier.model,
+            "messages": messages,
+            "stream": True,
+        }
+        if tools:
+            kwargs["tools"] = tools
+        stream = await client.chat.completions.create(**kwargs)
+        last_model = tier.model
+        async for event in stream:
+            if getattr(event, "model", None):
+                last_model = event.model
+            choices = getattr(event, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            content = getattr(delta, "content", None) if delta is not None else None
+            if content:
+                yield LLMChunk(
+                    delta=content,
+                    tier_name=tier.name,
+                    model=last_model,
+                    done=False,
+                )
+        yield LLMChunk(delta="", tier_name=tier.name, model=last_model, done=True)
 
     async def stream(
         self,
@@ -197,27 +240,33 @@ class TieredLLMGateway:
         context: ExecutionContext,
         feature: str = "default",
     ) -> AsyncIterator[LLMChunk]:
-        #//- fallback tuần tự khi lỗi trước lúc phát nội dung; đã phát rồi thì báo lỗi tránh ghép lẫn 2 câu
+        #//- chỉ retry/fallback khi lỗi trước lúc phát chunk nội dung; đã phát rồi thì báo lỗi ngay
         if not self._tiers:
             raise LLMGatewayError("no llm tiers configured")
 
         errors: list[str] = []
         for tier in self._tiers:
-            emitted_any = False
-            try:
-                async for chunk in self._stream_invoker(tier, messages, tools):
-                    if chunk.delta:
-                        emitted_any = True
-                    yield chunk.model_copy(update={"tier_name": tier.name})
-                return
-            except Exception as exc:
-                if emitted_any:
-                    raise LLMGatewayError(
-                        f"stream interrupted after emitting content on {tier.name}({tier.model}) "
-                        f"for project '{context.project_code}' feature '{feature}': "
-                        f"{type(exc).__name__}: {exc}"
-                    ) from exc
-                errors.append(f"{tier.name}({tier.model}): {type(exc).__name__}: {exc}")
+            for attempt in range(self._max_retries + 1):
+                emitted_any = False
+                try:
+                    async for chunk in self._stream_invoker(tier, messages, tools):
+                        if chunk.delta:
+                            emitted_any = True
+                        yield chunk.model_copy(update={"tier_name": tier.name})
+                    return
+                except Exception as exc:
+                    if emitted_any:
+                        raise LLMGatewayError(
+                            f"stream interrupted after emitting content on {tier.name}({tier.model}) "
+                            f"for project '{context.project_code}' feature '{feature}': "
+                            f"{type(exc).__name__}: {exc}"
+                        ) from exc
+                    errors.append(f"{tier.name}({tier.model})[try={attempt + 1}]: {type(exc).__name__}: {exc}")
+                    if _is_retryable_error(exc) and attempt < self._max_retries:
+                        if self._retry_backoff_seconds > 0:
+                            await asyncio.sleep(self._retry_backoff_seconds * (attempt + 1))
+                        continue
+                    break
 
         raise LLMGatewayError(
             f"all llm tiers failed while streaming for project '{context.project_code}' "

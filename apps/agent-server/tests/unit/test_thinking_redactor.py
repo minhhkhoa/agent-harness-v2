@@ -67,3 +67,41 @@ def test_clean_voice_stream_seg_removes_markdown_and_urls() -> None:
     assert "**" not in cleaned
     assert "https://" not in cleaned
     assert "##" not in cleaned
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("<thinking>ẩn</thinking>OK", "OK"),
+        ("<thought>ẩn</thought>OK", "OK"),
+        ("<reasoning>ẩn</reasoning>OK", "OK"),
+        ("<reason>ẩn</reason>OK", "OK"),
+        ("<redacted_thinking>ẩn</redacted_thinking>OK", "OK"),
+        ("<|begin_of_thought|>ẩn<|end_of_thought|>OK", "OK"),
+        ("<｜begin▁of▁thinking｜>suy luận deepseek<｜end▁of▁thinking｜>Trả lời", "Trả lời"),
+        ('<tool_call>{"name":"x"}</tool_call>Xong', "Xong"),
+        ('<tool_calls>[]</tool_calls>Xong', "Xong"),
+        ('<tool_calling>abc</tool_calling>Xong', "Xong"),
+        ('<function_call>{"name":"f"}</function_call>Xong', "Xong"),
+        ('<function_calls>[]</function_calls>Xong', "Xong"),
+    ],
+)
+def test_redacted_thinking_buffer_extended_tags_and_tool_tags_streaming(raw: str, expected: str) -> None:
+    #//- kiểm tra toàn bộ cặp tag suy luận mở rộng (gồm deepseek full-width) và tool tag lọt ra text
+    assert strip_thinking_tags(raw) == expected
+    assert _stream_chunks(list(raw)) == expected
+
+
+def test_redacted_thinking_buffer_strips_orphan_junk_tags_across_chunks() -> None:
+    #//- orphan tag bị cắt ngang giữa nhiều chunk vẫn bị loại bỏ sạch khi ở chế độ thường
+    samples = [
+        (["Chào ", "<|channel|>ana", "lysis", " anh!"], "Chào  anh!"),
+        (["A", "<cha", "nnel|>", "B"], "AB"),
+        (["A", "<|tho", "ught>", "B"], "AB"),
+        (["A", "</th", "ink>", "B"], "AB"),
+        (["A", "</thou", "ght>", "B"], "AB"),
+        (["A", "</think", "ing>", "B"], "AB"),
+        (["A", "<|chan", "nel|>", "B"], "AB"),
+    ]
+    for chunks, expected in samples:
+        assert _stream_chunks(chunks) == expected

@@ -69,6 +69,8 @@ def _build_lifespan(app_settings: Settings):
             yield
         finally:
             root_logger.removeHandler(log_handler)
+            if llm_gateway is not None:
+                await llm_gateway.aclose()
             if redis_client is not None:
                 await redis_client.aclose()
             await http_pool.shutdown()
