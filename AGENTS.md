@@ -47,5 +47,6 @@
 
 - Giải thích các khối xử lý quan trọng bằng comment dạng:
   `#//- comment bằng tiếng việt có dấu và viết thường hết`
+- Trên đầu mỗi file code phải có comment `#//-` giải thích ngắn gọn chức năng chính của file đó.
 - Giao tiếp, giải thích và commit message bằng tiếng Việt có dấu, ngắn gọn, trung thực.
 - Type safety đầy đủ (type hint Python rõ ràng, Pydantic v2 cho input/output DTO).

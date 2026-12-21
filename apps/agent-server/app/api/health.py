@@ -1,3 +1,4 @@
+#//- khai báo endpoint GET /health kiểm tra trạng thái sống của agent-server
 from typing import Literal
 
 from fastapi import APIRouter
