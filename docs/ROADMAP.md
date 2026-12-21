@@ -7,7 +7,7 @@
 ## Bảng Theo Dõi Tiến Độ
 
 - [x] **Slice 0** — Khung Repo `agent-server`, Hạ Tầng Local & Health Check
-- [ ] **Slice 1** — Core Context, Redis Registry, RBAC 3 Tầng & LLM Gateway
+- [x] **Slice 1** — Core Context, Redis Registry, RBAC 3 Tầng & LLM Gateway
 - [ ] **Slice 2** — Execution Pipeline (Sync/Stream/OpenAI-Compat), Prompts & Trace Cơ Bản
 - [ ] **Slice 3** — Bộ Nhớ Ngắn Hạn (Redis Checkpointer + Summarizer) & Usage Analytics
 - [ ] **Slice 4** — Tool Layer Thống Nhất (Built-in + HTTP + Circuit Breaker + MCP Client)

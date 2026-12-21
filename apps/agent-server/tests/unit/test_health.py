@@ -1,3 +1,4 @@
+#//- kiểm thử endpoint GET /health không cần api key và không lộ thông tin hạ tầng
 from fastapi.testclient import TestClient
 
 from app.main import app

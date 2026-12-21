@@ -38,7 +38,7 @@ class ToolMetadata(BaseModel):
     endpoint: str | None = None
     method: str = "POST"
     timeout_seconds: float = 30.0
-    requires_hitl: bool = False  # Tách logic tool vào Human-in-the-loop, tức là khi tool được gọi thì sẽ có 1 tầng để xác nhận và gửi dữ liệu tới tool
+    requires_hitl: bool = False  #//- tách logic tool vào human-in-the-loop để xác nhận trước khi gửi dữ liệu tới tool
     is_active: bool = True
     metadata: dict[str, Any] = Field(default_factory=dict)
 

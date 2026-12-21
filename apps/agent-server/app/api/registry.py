@@ -92,6 +92,7 @@ async def get_role_policy(
     project_code: str,
     registry: RedisRegistry = Depends(get_registry),
 ) -> RolePolicy:
+    #//- lấy chính sách rbac riêng của project, trả 404 nếu chưa cấu hình
     policy = await registry.get_role_policy(project_code)
     if policy is None:
         raise NotFoundError(f"role_policy for project '{project_code}' not found")
@@ -104,6 +105,7 @@ async def put_role_policy(
     policy: RolePolicy,
     registry: RedisRegistry = Depends(get_registry),
 ) -> RolePolicy:
+    #//- tạo mới hoặc cập nhật chính sách rbac của project
     return await registry.set_role_policy(project_code, policy)
 
 
@@ -112,6 +114,7 @@ async def delete_role_policy(
     project_code: str,
     registry: RedisRegistry = Depends(get_registry),
 ) -> dict[str, bool]:
+    #//- xóa chính sách rbac của project
     deleted = await registry.delete_role_policy(project_code)
     return {"deleted": deleted}
 
@@ -121,6 +124,7 @@ async def get_guardrails_policy(
     project_code: str,
     registry: RedisRegistry = Depends(get_registry),
 ) -> GuardrailsPolicy:
+    #//- lấy chính sách guardrails riêng của project, trả 404 nếu chưa cấu hình
     policy = await registry.get_guardrails_policy(project_code)
     if policy is None:
         raise NotFoundError(f"guardrails_policy for project '{project_code}' not found")
@@ -133,6 +137,7 @@ async def put_guardrails_policy(
     policy: GuardrailsPolicy,
     registry: RedisRegistry = Depends(get_registry),
 ) -> GuardrailsPolicy:
+    #//- tạo mới hoặc cập nhật chính sách guardrails của project
     return await registry.set_guardrails_policy(project_code, policy)
 
 
@@ -141,5 +146,6 @@ async def delete_guardrails_policy(
     project_code: str,
     registry: RedisRegistry = Depends(get_registry),
 ) -> dict[str, bool]:
+    #//- xóa chính sách guardrails của project
     deleted = await registry.delete_guardrails_policy(project_code)
     return {"deleted": deleted}

@@ -16,22 +16,20 @@ HEADERS = {"Authorization": f"Bearer {TEST_API_KEY}"}
 
 
 @pytest.fixture
-def isolated_env(monkeypatch: pytest.MonkeyPatch):
-    #//- tạo cặp project_code ngẫu nhiên để tránh đụng dữ liệu giữa các lần chạy test
+def isolated_env():
+    #//- tạo cặp project_code ngẫu nhiên và inject settings trực tiếp để tách khỏi .env local
     suffix = uuid4().hex[:8]
     proj_a = f"test_proj_a_{suffix}"
     proj_b = f"test_proj_b_{suffix}"
-    monkeypatch.setenv("API_KEY", TEST_API_KEY)
-    monkeypatch.setenv("REDIS_URL", REDIS_TEST_URL)
-    get_settings.cache_clear()
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        api_key=TEST_API_KEY,
-        redis_url=REDIS_TEST_URL,
+    app = create_app(
+        settings=Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            api_key=TEST_API_KEY,
+            redis_url=REDIS_TEST_URL,
+        )
     )
     with TestClient(app) as client:
         yield client, proj_a, proj_b
-    get_settings.cache_clear()
 
 
 async def _cleanup_projects(*project_codes: str) -> None:
@@ -289,15 +287,14 @@ async def test_sync_inherits_payload_tenant_and_validates_guardrails_bounds(isol
         await _cleanup_projects(proj_a, proj_b)
 
 
-def test_registry_returns_config_error_when_redis_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    #//- kiểm tra fail-fast 500 config_error khi gọi /api/agent/* mà chưa cấu hình REDIS_URL
-    monkeypatch.setenv("API_KEY", TEST_API_KEY)
-    monkeypatch.delenv("REDIS_URL", raising=False)
-    get_settings.cache_clear()
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        api_key=TEST_API_KEY,
-        redis_url=None,
+def test_registry_returns_config_error_when_redis_missing() -> None:
+    #//- kiểm tra fail-fast 500 config_error khi inject settings không có REDIS_URL (bỏ qua .env local)
+    app = create_app(
+        settings=Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            api_key=TEST_API_KEY,
+            redis_url=None,
+        )
     )
     with TestClient(app) as client:
         resp = client.get(
@@ -307,5 +304,4 @@ def test_registry_returns_config_error_when_redis_missing(monkeypatch: pytest.Mo
         )
         assert resp.status_code == 500
         assert resp.json()["error"] == "config_error"
-    get_settings.cache_clear()
 
