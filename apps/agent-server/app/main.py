@@ -6,31 +6,54 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from app.api.chat import router as chat_router
 from app.api.health import router as health_router
+from app.api.openai_compat import router as openai_compat_router
 from app.api.registry import router as registry_router
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
+from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
+from app.observability.trace import InMemoryTraceStore
+from app.prompts.builder import PromptBuilder
+from app.runtime.pipeline import ExecutionPipeline
 
 
 def _build_lifespan(app_settings: Settings):
     #//- tạo lifespan gắn với settings đã inject hoặc đọc từ môi trường
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-        #//- mở http pool và redis client khi server khởi động, đóng sạch khi tắt
+        #//- mở http pool, redis client, llm gateway và pipeline khi khởi động; đóng sạch khi tắt
         http_pool = BaseToolHttpClient()
         await http_pool.startup()
         app.state.http_client = http_pool
 
+        trace_store = InMemoryTraceStore()
+        app.state.trace_store = trace_store
+        prompt_builder = PromptBuilder()
+        app.state.prompt_builder = prompt_builder
+
+        tiers = load_llm_tiers_from_settings(app_settings)
+        llm_gateway = TieredLLMGateway(tiers) if tiers else None
+        app.state.llm_gateway = llm_gateway
+
         redis_client: Redis | None = None
         if app_settings.redis_url and app_settings.redis_url.strip():
             redis_client = Redis.from_url(app_settings.redis_url.strip(), decode_responses=True)
+            registry = RedisRegistry(redis_client)
             app.state.redis = redis_client
-            app.state.registry = RedisRegistry(redis_client)
+            app.state.registry = registry
+            app.state.pipeline = ExecutionPipeline(
+                registry=registry,
+                llm_gateway=llm_gateway,
+                prompt_builder=prompt_builder,
+                trace_store=trace_store,
+            )
         else:
             app.state.redis = None
             app.state.registry = None
+            app.state.pipeline = None
 
         try:
             yield
@@ -65,6 +88,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(registry_router)
+    app.include_router(chat_router)
+    app.include_router(openai_compat_router)
     return app
 
 
