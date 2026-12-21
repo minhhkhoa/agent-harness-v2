@@ -1,4 +1,5 @@
 #//- điểm khởi tạo ứng dụng fastapi, quản lý lifespan redis/http pool và gắn router
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -8,13 +9,16 @@ from redis.asyncio import Redis
 
 from app.api.chat import router as chat_router
 from app.api.health import router as health_router
+from app.api.logs import router as logs_router
 from app.api.openai_compat import router as openai_compat_router
+from app.api.playground import router as playground_router
 from app.api.registry import router as registry_router
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
 from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
+from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
 from app.runtime.pipeline import ExecutionPipeline
@@ -24,10 +28,16 @@ def _build_lifespan(app_settings: Settings):
     #//- tạo lifespan gắn với settings đã inject hoặc đọc từ môi trường
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-        #//- mở http pool, redis client, llm gateway và pipeline khi khởi động; đóng sạch khi tắt
+        #//- mở http pool, log handler, redis client, llm gateway và pipeline khi khởi động; đóng sạch khi tắt
         http_pool = BaseToolHttpClient()
         await http_pool.startup()
         app.state.http_client = http_pool
+
+        log_buffer = InMemoryLogBuffer()
+        log_handler = RingBufferLogHandler(log_buffer)
+        root_logger = logging.getLogger()
+        root_logger.addHandler(log_handler)
+        app.state.log_buffer = log_buffer
 
         trace_store = InMemoryTraceStore()
         app.state.trace_store = trace_store
@@ -58,6 +68,7 @@ def _build_lifespan(app_settings: Settings):
         try:
             yield
         finally:
+            root_logger.removeHandler(log_handler)
             if redis_client is not None:
                 await redis_client.aclose()
             await http_pool.shutdown()
@@ -90,6 +101,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(registry_router)
     app.include_router(chat_router)
     app.include_router(openai_compat_router)
+    app.include_router(logs_router)
+    app.include_router(playground_router)
     return app
 
 

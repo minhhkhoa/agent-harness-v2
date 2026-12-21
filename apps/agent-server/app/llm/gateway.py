@@ -15,6 +15,10 @@ TierInvoker = Callable[
     [LLMProviderConfig, list[dict[str, Any]], list[dict[str, Any]] | None],
     Any,
 ]
+StreamTierInvoker = Callable[
+    [LLMProviderConfig, list[dict[str, Any]], list[dict[str, Any]] | None],
+    AsyncIterator[LLMChunk],
+]
 
 
 def load_llm_tiers_from_settings(settings: Settings) -> list[LLMProviderConfig]:
@@ -60,9 +64,11 @@ class TieredLLMGateway:
         self,
         tiers: list[LLMProviderConfig],
         invoker: TierInvoker | None = None,
+        stream_invoker: StreamTierInvoker | None = None,
     ) -> None:
         self._tiers = list(tiers)
         self._invoker = invoker or self._default_openai_invoke
+        self._stream_invoker = stream_invoker or self._default_openai_stream
 
     async def _default_openai_invoke(
         self,
@@ -143,6 +149,47 @@ class TieredLLMGateway:
             + " | ".join(errors)
         )
 
+    async def _default_openai_stream(
+        self,
+        tier: LLMProviderConfig,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+    ) -> AsyncIterator[LLMChunk]:
+        #//- gọi endpoint tương thích openai với stream=true để phát từng token theo thời gian thực
+        client = AsyncOpenAI(
+            api_key=tier.api_key,
+            base_url=tier.base_url,
+            timeout=tier.timeout_seconds,
+        )
+        try:
+            kwargs: dict[str, Any] = {
+                "model": tier.model,
+                "messages": messages,
+                "stream": True,
+            }
+            if tools:
+                kwargs["tools"] = tools
+            stream = await client.chat.completions.create(**kwargs)
+            last_model = tier.model
+            async for event in stream:
+                if getattr(event, "model", None):
+                    last_model = event.model
+                choices = getattr(event, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta is not None else None
+                if content:
+                    yield LLMChunk(
+                        delta=content,
+                        tier_name=tier.name,
+                        model=last_model,
+                        done=False,
+                    )
+            yield LLMChunk(delta="", tier_name=tier.name, model=last_model, done=True)
+        finally:
+            await client.close()
+
     async def stream(
         self,
         messages: list[dict[str, Any]],
@@ -150,13 +197,29 @@ class TieredLLMGateway:
         context: ExecutionContext,
         feature: str = "default",
     ) -> AsyncIterator[LLMChunk]:
-        #//- stream tối giản cho slice 1 bằng cách phát lại kết quả invoke, sẽ nâng cấp token stream ở slice 2
-        response = await self.invoke(messages, tools, context, feature=feature)
-        if response.content:
-            yield LLMChunk(
-                delta=response.content,
-                tier_name=response.tier_name,
-                model=response.model,
-                done=False,
-            )
-        yield LLMChunk(delta="", tier_name=response.tier_name, model=response.model, done=True)
+        #//- fallback tuần tự khi lỗi trước lúc phát nội dung; đã phát rồi thì báo lỗi tránh ghép lẫn 2 câu
+        if not self._tiers:
+            raise LLMGatewayError("no llm tiers configured")
+
+        errors: list[str] = []
+        for tier in self._tiers:
+            emitted_any = False
+            try:
+                async for chunk in self._stream_invoker(tier, messages, tools):
+                    if chunk.delta:
+                        emitted_any = True
+                    yield chunk.model_copy(update={"tier_name": tier.name})
+                return
+            except Exception as exc:
+                if emitted_any:
+                    raise LLMGatewayError(
+                        f"stream interrupted after emitting content on {tier.name}({tier.model}) "
+                        f"for project '{context.project_code}' feature '{feature}': "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
+                errors.append(f"{tier.name}({tier.model}): {type(exc).__name__}: {exc}")
+
+        raise LLMGatewayError(
+            f"all llm tiers failed while streaming for project '{context.project_code}' "
+            f"feature '{feature}': " + " | ".join(errors)
+        )

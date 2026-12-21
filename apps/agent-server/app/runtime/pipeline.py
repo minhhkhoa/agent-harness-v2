@@ -302,23 +302,68 @@ class ExecutionPipeline:
         ctx = self.build_context(req)
         steps: list[TraceStep] = []
         collected: list[str] = []
+        agent_id: str | None = req.agent_id
         model = ""
         tier_name = ""
 
-        t0 = time.perf_counter()
-        agent, _eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
-        steps.append(
-            self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
-        )
+        #//- ghi trace ngay cả khi lỗi sớm trước lúc phát event meta (403/404/config error)
+        try:
+            t0 = time.perf_counter()
+            agent, _eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
+            agent_id = agent.id
+            steps.append(
+                self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
+            )
 
-        t1 = time.perf_counter()
-        system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
-        llm_messages = self._build_llm_messages(system_prompt, req.history, req.message)
-        steps.append(
-            self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
-        )
+            t1 = time.perf_counter()
+            system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
+            llm_messages = self._build_llm_messages(system_prompt, req.history, req.message)
+            steps.append(
+                self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
+            )
 
-        gateway = self._require_llm_gateway()
+            gateway = self._require_llm_gateway()
+        except ForbiddenError as exc:
+            self._trace_store.add(
+                TraceRecord(
+                    trace_id=ctx.trace_id,
+                    session_id=ctx.session_id,
+                    project_code=ctx.project_code,
+                    tenant_id=ctx.tenant_id,
+                    channel=ctx.channel,
+                    agent_id=agent_id,
+                    user_id=ctx.user_id,
+                    role_code=ctx.role_code,
+                    mode=mode,
+                    status="forbidden",
+                    user_message=req.message[:500],
+                    latency_ms=round((time.perf_counter() - started_at) * 1000, 2),
+                    error=exc.message,
+                    steps=steps,
+                )
+            )
+            raise
+        except Exception as exc:
+            self._trace_store.add(
+                TraceRecord(
+                    trace_id=ctx.trace_id,
+                    session_id=ctx.session_id,
+                    project_code=ctx.project_code,
+                    tenant_id=ctx.tenant_id,
+                    channel=ctx.channel,
+                    agent_id=agent_id,
+                    user_id=ctx.user_id,
+                    role_code=ctx.role_code,
+                    mode=mode,
+                    status="error",
+                    user_message=req.message[:500],
+                    latency_ms=round((time.perf_counter() - started_at) * 1000, 2),
+                    error=str(exc),
+                    steps=steps,
+                )
+            )
+            raise
+
         yield StreamEvent(
             event="meta",
             data={

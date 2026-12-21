@@ -3,7 +3,7 @@ import pytest
 
 from app.core.context import ExecutionContext
 from app.core.errors import LLMGatewayError
-from app.llm.contract import LLMProviderConfig, LLMResponse
+from app.llm.contract import LLMChunk, LLMProviderConfig, LLMResponse
 from app.llm.gateway import TieredLLMGateway
 from app.llm.recovery import recover_tool_calls
 
@@ -116,3 +116,63 @@ async def test_gateway_auto_recovers_xml_tool_call() -> None:
     assert len(response.tool_calls) == 1
     assert response.tool_calls[0].name == "search_rag"
     assert response.tool_calls[0].recovered is True
+
+
+async def test_gateway_stream_falls_back_before_emitting_and_raises_after_emitting() -> None:
+    #//- tier 1 lỗi trước khi phát chunk thì fallback sang tier 2 thành công
+    called: list[str] = []
+
+    async def fake_stream_ok(tier: LLMProviderConfig, _messages, _tools):
+        called.append(tier.name)
+        if tier.name == "tier1":
+            raise TimeoutError("tier1 failed before first token")
+        yield LLMChunk(delta="Xin ", model=tier.model)
+        yield LLMChunk(delta="chào", model=tier.model)
+        yield LLMChunk(done=True, model=tier.model)
+
+    gateway = TieredLLMGateway(_sample_tiers()[:2], stream_invoker=fake_stream_ok)
+    chunks = [
+        chunk
+        async for chunk in gateway.stream(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            context=_sample_ctx(),
+        )
+    ]
+    assert called == ["tier1", "tier2"]
+    assert "".join(c.delta for c in chunks) == "Xin chào"
+    assert chunks[0].tier_name == "tier2"
+
+    #//- đã phát chunk nội dung rồi mới lỗi thì phải báo lỗi ngay, cấm fallback ghép lẫn 2 câu
+    called_mid: list[str] = []
+
+    async def fake_stream_mid_error(tier: LLMProviderConfig, _messages, _tools):
+        called_mid.append(tier.name)
+        yield LLMChunk(delta="Một phần", model=tier.model)
+        raise RuntimeError("connection dropped mid-stream")
+
+    gateway_mid = TieredLLMGateway(_sample_tiers()[:2], stream_invoker=fake_stream_mid_error)
+    with pytest.raises(LLMGatewayError, match="stream interrupted"):
+        async for _ in gateway_mid.stream(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            context=_sample_ctx(),
+        ):
+            pass
+    assert called_mid == ["tier1"]
+
+
+async def test_gateway_stream_raises_when_all_tiers_fail() -> None:
+    #//- toàn bộ tier đều lỗi trước khi phát chunk phải raise LLMGatewayError
+    async def failing_stream(tier: LLMProviderConfig, _messages, _tools):
+        raise RuntimeError(f"{tier.name} stream down")
+        yield  # pragma: no cover
+
+    gateway = TieredLLMGateway(_sample_tiers(), stream_invoker=failing_stream)
+    with pytest.raises(LLMGatewayError):
+        async for _ in gateway.stream(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            context=_sample_ctx(),
+        ):
+            pass

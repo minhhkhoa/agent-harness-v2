@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     #//- các secret và chuỗi kết nối bắt buộc nạp từ môi trường, không gán default nguy hiểm
     api_key: str | None = Field(default=None, description="api key bảo vệ endpoint nội bộ")
+    logs_api_key: str | None = Field(default=None, description="api key riêng bảo vệ /api/logs/*")
     redis_url: str | None = Field(default=None, description="chuỗi kết nối redis")
 
     #//- cấu hình llm 3 tầng cho step 1.4, để rỗng khi chưa dùng
@@ -40,6 +41,13 @@ class Settings(BaseSettings):
         value = (self.api_key or "").strip()
         if not value:
             raise ConfigError("missing required environment variable: API_KEY")
+        return value
+
+    def require_logs_api_key(self) -> str:
+        #//- fail-fast nếu thiếu logs_api_key khi truy cập dashboard/api logs
+        value = (self.logs_api_key or "").strip()
+        if not value:
+            raise ConfigError("missing required environment variable: LOGS_API_KEY")
         return value
 
     def require_redis_url(self) -> str:

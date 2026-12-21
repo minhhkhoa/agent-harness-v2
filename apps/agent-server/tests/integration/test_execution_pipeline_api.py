@@ -255,6 +255,43 @@ async def test_auth_rbac_and_missing_project_isolation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_records_trace_on_early_forbidden_error() -> None:
+    #//- run_stream bị chặn rbac trước lúc phát event meta vẫn phải ghi trace status=forbidden
+    app, _fake_llm, trace_store = _build_test_app()
+    headers = {"Authorization": "Bearer secret-test-key"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/agent/stream",
+            headers=headers,
+            json={"project_code": "demo", "agent_id": "admin_bot", "role_code": "guest", "message": "Hi"},
+        )
+        assert resp.status_code == 403
+
+    traces = trace_store.list_recent()
+    assert any(t.mode == "stream" and t.status == "forbidden" for t in traces)
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_rejects_system_only_messages_with_400() -> None:
+    #//- gửi messages chỉ gồm role system khi chưa có lịch sử phải trả 400 thay vì IndexError 500
+    app, _fake_llm, _trace_store = _build_test_app()
+    headers = {"Authorization": "Bearer secret-test-key"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/v1/chat/completions",
+            headers=headers,
+            json={
+                "model": "public_bot",
+                "project_code": "demo",
+                "tenant_id": "default",
+                "messages": [{"role": "system", "content": "only system"}],
+            },
+        )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "bad_request"
+
+
+@pytest.mark.asyncio
 async def test_openai_models_and_chat_completions_sync_stream_and_dedup() -> None:
     #//- kiểm tra /v1/models lọc đúng rbac và /v1/chat/completions chạy cả sync, stream và dedup
     app, fake_llm, _trace_store = _build_test_app()

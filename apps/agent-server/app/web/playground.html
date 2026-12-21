@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Harness v2 — Playground</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
+    header { padding: 14px 20px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    main { max-width: 960px; margin: 16px auto; padding: 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    input, select, textarea, button { padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background: #1e293b; color: #e2e8f0; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 70px; }
+    button { background: #2563eb; border-color: #2563eb; cursor: pointer; }
+    button.secondary { background: #334155; border-color: #475569; }
+    #messages { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 12px; min-height: 300px; max-height: 55vh; overflow: auto; margin-bottom: 12px; }
+    .msg { margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
+    .user { background: #1d4ed8; }
+    .assistant { background: #334155; }
+    .meta { font-size: 12px; color: #94a3b8; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Agent Harness v2 — Playground (bản gọn)</strong>
+    <a href="/logs" style="color:#93c5fd;margin-left:auto;">Mở Logs →</a>
+  </header>
+  <main>
+    <div class="grid">
+      <input id="apiKey" type="password" placeholder="API_KEY" />
+      <input id="projectCode" placeholder="project_code" value="demo" />
+      <input id="tenantId" placeholder="tenant_id" value="default" />
+      <input id="roleCode" placeholder="role_code (tùy chọn)" />
+      <input id="agentId" placeholder="agent_id (tùy chọn)" />
+      <select id="channel">
+        <option value="web">web</option>
+        <option value="api">api</option>
+        <option value="app">app</option>
+        <option value="voice">voice</option>
+      </select>
+    </div>
+    <div id="messages"></div>
+    <textarea id="input" placeholder="Nhập tin nhắn để kiểm thử..."></textarea>
+    <div style="display:flex;gap:10px;margin-top:8px;">
+      <button onclick="sendSync()">Gửi Sync</button>
+      <button class="secondary" onclick="sendStream()">Gửi SSE Stream</button>
+      <button class="secondary" onclick="document.getElementById('messages').innerHTML=''">Xóa màn hình</button>
+    </div>
+  </main>
+  <script>
+    function payload() {
+      const apiKey = document.getElementById("apiKey").value.trim();
+      if (apiKey) localStorage.setItem("ahv2_api_key", apiKey);
+      return {
+        apiKey: apiKey || localStorage.getItem("ahv2_api_key") || "",
+        body: {
+          project_code: document.getElementById("projectCode").value.trim(),
+          tenant_id: document.getElementById("tenantId").value.trim() || "default",
+          role_code: document.getElementById("roleCode").value.trim() || null,
+          agent_id: document.getElementById("agentId").value.trim() || null,
+          channel: document.getElementById("channel").value,
+          message: document.getElementById("input").value.trim()
+        }
+      };
+    }
+
+    function appendMsg(role, text, metaText) {
+      const box = document.getElementById("messages");
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      if (metaText) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = metaText;
+        div.appendChild(m);
+      }
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      return div;
+    }
+
+    async function sendSync() {
+      const { apiKey, body } = payload();
+      if (!body.message) return;
+      appendMsg("user", body.message);
+      document.getElementById("input").value = "";
+      const res = await fetch("/api/agent/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        appendMsg("assistant", `Lỗi ${res.status}: ${data.message || JSON.stringify(data)}`);
+        return;
+      }
+      appendMsg("assistant", data.reply, `trace_id: ${data.trace_id} | agent: ${data.agent_id} | tokens: ${data.usage?.total_tokens ?? 0}`);
+    }
+
+    async function sendStream() {
+      const { apiKey, body } = payload();
+      if (!body.message) return;
+      appendMsg("user", body.message);
+      document.getElementById("input").value = "";
+      const res = await fetch("/api/agent/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        appendMsg("assistant", `Lỗi ${res.status}: ${await res.text()}`);
+        return;
+      }
+      const botEl = appendMsg("assistant", "");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let traceId = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split("\n\n");
+        buf = blocks.pop() || "";
+        for (const block of blocks) {
+          let evName = "message";
+          let dataLine = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event: ")) evName = line.slice(7).trim();
+            if (line.startsWith("data: ")) dataLine = line.slice(6).trim();
+          }
+          if (!dataLine) continue;
+          const data = JSON.parse(dataLine);
+          if (evName === "meta") traceId = data.trace_id || "";
+          if (evName === "delta") botEl.textContent += data.delta || "";
+          if (evName === "done") {
+            const m = document.createElement("div");
+            m.className = "meta";
+            m.textContent = `trace_id: ${traceId} | agent: ${data.agent_id}`;
+            botEl.appendChild(m);
+          }
+        }
+      }
+    }
+
+    const saved = localStorage.getItem("ahv2_api_key");
+    if (saved) document.getElementById("apiKey").value = saved;
+  </script>
+</body>
+</html>

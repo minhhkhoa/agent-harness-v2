@@ -93,6 +93,8 @@ async def openai_chat_completions(
     ctx = pipeline.build_context(probe_req)
     has_history = await _session_has_history(ctx, _get_history_checker(request))
     selected = _select_new_messages(normalized_messages, has_history)
+    if not selected:
+        raise AppError("no valid user message found after filtering system messages", status_code=400, code="bad_request")
 
     latest_user_text = ""
     history_slice: list[ChatMessage] = []
