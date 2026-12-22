@@ -311,3 +311,31 @@ async def test_summarizer_trims_legacy_checkpoint_messages_without_id() -> None:
     state = await memory.load_checkpoint(ctx)
     assert state.summary == "Tóm tắt legacy."
     assert [m.content for m in state.messages] == ["old-6", "old-7"]
+
+
+def test_summarizer_trims_long_assistant_and_skips_empty_messages() -> None:
+    #//- xác nhận prompt tóm tắt cấm lưu dữ liệu biến động, bỏ dòng rỗng và cắt assistant dài quá 200 ký tự
+    redis = _FakeLockRedis()
+    memory = RedisShortTermMemory(redis, max_history_messages=10)  # type: ignore[arg-type]
+    summarizer = BackgroundSummarizer(
+        memory=memory,
+        redis_client=redis,  # type: ignore[arg-type]
+        llm_gateway=_FakeSummaryLLM(),
+        trigger_messages=10,
+        keep_recent_messages=4,
+    )
+    msgs = [
+        MemoryMessage(role="user", content="Tôi tên Minh"),
+        MemoryMessage(role="assistant", content="   "),
+        MemoryMessage(role="assistant", content="A" * 250),
+    ]
+    built = summarizer._build_messages(existing_summary=None, older_messages=msgs)
+    system_text = built[0]["content"]
+    user_text = built[1]["content"]
+
+    assert "under 100 words" in system_text
+    assert "temporary prices" in system_text
+    assert "user: Tôi tên Minh" in user_text
+    assert f"assistant: {'A' * 200}..." in user_text
+    assert "A" * 201 not in user_text
+    assert "assistant:    " not in user_text

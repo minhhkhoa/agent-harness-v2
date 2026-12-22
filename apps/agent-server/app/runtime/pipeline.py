@@ -169,6 +169,29 @@ class ExecutionPipeline:
         messages.append({"role": "user", "content": user_message})
         return messages
 
+    def _log_llm_request(
+        self,
+        ctx: ExecutionContext,
+        mode: str,
+        messages: list[dict[str, Any]],
+    ) -> None:
+        #//- ghi log cấu trúc mảng messages gửi sang llm (rút gọn nội dung để dễ quan sát trên console sse)
+        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        lines: list[str] = []
+        for idx, msg in enumerate(messages):
+            role = str(msg.get("role") or "unknown")
+            raw = str(msg.get("content") or "").replace("\r", "").replace("\n", " \\n ")
+            preview = raw if len(raw) <= 220 else f"{raw[:220]}...(+{len(raw) - 220})"
+            lines.append(f"  [{idx}] {role} ({len(str(msg.get('content') or ''))}ch): {preview}")
+        logger.info(
+            "[llm_request] trace=%s mode=%s msgs=%d total_chars=%d\n%s",
+            ctx.trace_id,
+            mode,
+            len(messages),
+            total_chars,
+            "\n".join(lines),
+        )
+
     def _log_llm_usage(
         self,
         ctx: ExecutionContext,
@@ -322,6 +345,7 @@ class ExecutionPipeline:
             )
 
             gateway = self._require_llm_gateway()
+            self._log_llm_request(ctx, mode, llm_messages)
             t2 = time.perf_counter()
             llm_res = await gateway.invoke(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}")
             raw_reply = strip_thinking_tags(llm_res.content)
@@ -559,6 +583,7 @@ class ExecutionPipeline:
         t2 = time.perf_counter()
 
         try:
+            self._log_llm_request(ctx, mode, llm_messages)
             async for chunk in gateway.stream(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}"):
                 if chunk.model:
                     model = chunk.model

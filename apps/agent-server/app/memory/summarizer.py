@@ -23,9 +23,13 @@ _RELEASE_LOCK_LUA = (
 
 _SUMMARIZER_SYSTEM_PROMPT = (
     "You are a conversation memory summarizer. "
-    "Produce a concise, factual summary preserving key user preferences, decisions, entities, and unresolved tasks. "
-    "Keep the summary in the same primary language as the conversation."
+    "Produce a concise bullet-point summary (under 100 words) preserving key user info/preferences, "
+    "confirmed decisions, important entities, and unresolved tasks. "
+    "NEVER store transient or volatile values such as temporary prices, discounts, promo codes, "
+    "or live metrics that must be fetched fresh. "
+    "Keep the summary in the same primary language as the conversation without filler greetings."
 )
+_MAX_ASSISTANT_SUMMARY_CHARS = 200
 
 
 class CheckpointStore(Protocol):
@@ -89,8 +93,15 @@ class BackgroundSummarizer:
         return f"{self._prefix}:{project}:{tenant}:cp_lock:{session}"
 
     def _build_messages(self, existing_summary: str | None, older_messages: list[MemoryMessage]) -> list[dict[str, str]]:
-        #//- ghép summary cũ (nếu có) và đoạn hội thoại cần nén thành prompt cho llm
-        transcript_lines = [f"{m.role}: {m.content}" for m in older_messages]
+        #//- ghép summary cũ (nếu có) và đoạn hội thoại cần nén; bỏ dòng rỗng và cắt assistant dài để tiết kiệm token
+        transcript_lines: list[str] = []
+        for m in older_messages:
+            text = (m.content or "").strip()
+            if not text:
+                continue
+            if m.role == "assistant" and len(text) > _MAX_ASSISTANT_SUMMARY_CHARS:
+                text = f"{text[:_MAX_ASSISTANT_SUMMARY_CHARS]}..."
+            transcript_lines.append(f"{m.role}: {text}")
         parts: list[str] = []
         if existing_summary and existing_summary.strip():
             parts.append(f"Existing summary:\n{existing_summary.strip()}")
@@ -130,6 +141,15 @@ class BackgroundSummarizer:
             older = state.messages[:cutoff]
             summarized_ids = {msg.id for msg in older}
             prompt_messages = self._build_messages(state.summary, older)
+            logger.info(
+                "[summarizer_start] project=%s tenant=%s session=%s total=%d older=%d keep_recent=%d",
+                ctx.project_code,
+                ctx.tenant_id,
+                ctx.session_id,
+                len(state.messages),
+                len(older),
+                self._keep_recent_messages,
+            )
             try:
                 llm_res = await asyncio.wait_for(
                     self._llm_gateway.invoke(
@@ -175,6 +195,19 @@ class BackgroundSummarizer:
 
             #//- cập nhật nguyên tử theo tập summarized_ids để giữ mọi tin nhắn chưa tóm tắt
             await self._memory.apply_summary(ctx, summarized_ids, new_summary)
+            logger.info(
+                "[summarizer_done] project=%s tenant=%s session=%s summarized=%d summary_chars=%d "
+                "model=%s prompt=%d cached=%d completion=%d",
+                ctx.project_code,
+                ctx.tenant_id,
+                ctx.session_id,
+                len(older),
+                len(new_summary),
+                llm_res.model or "-",
+                llm_res.prompt_tokens,
+                llm_res.cached_tokens,
+                llm_res.completion_tokens,
+            )
             return True
         finally:
             await self._release_lock(key, token)

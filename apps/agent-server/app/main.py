@@ -39,7 +39,11 @@ def _build_lifespan(app_settings: Settings):
 
         log_buffer = InMemoryLogBuffer()
         log_handler = RingBufferLogHandler(log_buffer)
+        log_handler.setLevel(logging.INFO)
         root_logger = logging.getLogger()
+        #//- hạ ngưỡng root logger xuống info để log ứng dụng hiển thị ở console sse và terminal
+        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+            root_logger.setLevel(logging.INFO)
         root_logger.addHandler(log_handler)
         app.state.log_buffer = log_buffer
 

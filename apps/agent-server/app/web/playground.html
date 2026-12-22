@@ -639,10 +639,11 @@
       if (isLogs) {
         $("logsDot").classList.remove("show", "err");
         if (focusTraceId) {
-          switchLogsView("traces");
           selectedTraceId = focusTraceId;
+          switchLogsView("traces");
+        } else {
+          refreshCurrentLogsView();
         }
-        refreshCurrentLogsView();
       }
     }
 
@@ -652,6 +653,7 @@
         $(`subBtn${cap}`).classList.toggle("active", v === view);
         $(`view${cap}`).classList.toggle("active", v === view);
       });
+      refreshCurrentLogsView();
     }
 
     function refreshCurrentLogsView() {
@@ -1303,6 +1305,16 @@
       renderConsoleLogs();
     }
 
+    function formatLocalTimestamp(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) {
+        return String(iso).replace("T", " ").slice(0, 19);
+      }
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
     function renderConsoleLogs() {
       const body = $("rawLogs");
       const minLvl = $("logLevelFilter").value;
@@ -1323,7 +1335,7 @@
         line.className = `log-line ${r.level || "INFO"}`;
         const ts = document.createElement("span");
         ts.className = "ts";
-        ts.textContent = String(r.timestamp || "").replace("T", " ").slice(0, 19);
+        ts.textContent = formatLocalTimestamp(r.timestamp);
         const lvl = document.createElement("span");
         lvl.className = "lvl";
         lvl.textContent = r.level || "INFO";
