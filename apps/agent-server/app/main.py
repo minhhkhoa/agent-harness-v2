@@ -7,12 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from app.analytics.usage_store import RedisUsageStore
 from app.api.chat import router as chat_router
 from app.api.health import router as health_router
 from app.api.logs import router as logs_router
 from app.api.openai_compat import router as openai_compat_router
 from app.api.playground import router as playground_router
 from app.api.registry import router as registry_router
+from app.api.usage import router as usage_router
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
@@ -58,22 +60,26 @@ def _build_lifespan(app_settings: Settings):
                 max_history_messages=app_settings.max_history_messages,
                 ttl_seconds=app_settings.checkpoint_ttl_seconds,
             )
+            usage_store = RedisUsageStore(redis_client=redis_client)
             app.state.redis = redis_client
             app.state.registry = registry
             app.state.memory = memory
             app.state.history_checker = memory
+            app.state.usage_store = usage_store
             app.state.pipeline = ExecutionPipeline(
                 registry=registry,
                 llm_gateway=llm_gateway,
                 prompt_builder=prompt_builder,
                 trace_store=trace_store,
                 memory_provider=memory,
+                usage_recorder=usage_store,
             )
         else:
             app.state.redis = None
             app.state.registry = None
             app.state.memory = None
             app.state.history_checker = None
+            app.state.usage_store = None
             app.state.pipeline = None
 
         try:
@@ -113,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(registry_router)
     app.include_router(chat_router)
+    app.include_router(usage_router)
     app.include_router(openai_compat_router)
     app.include_router(logs_router)
     app.include_router(playground_router)

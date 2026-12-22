@@ -3,6 +3,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
+from app.analytics.usage_store import UsageRecorder
 from app.authz.rbac import authorize_agent, filter_allowed_agents
 from app.core.context import ExecutionContext
 from app.core.errors import ConfigError, ForbiddenError, NotFoundError
@@ -74,12 +75,14 @@ class ExecutionPipeline:
         prompt_builder: PromptBuilder | None = None,
         trace_store: InMemoryTraceStore | None = None,
         memory_provider: MemoryProvider | None = None,
+        usage_recorder: UsageRecorder | None = None,
     ) -> None:
         self._registry = registry
         self._llm_gateway = llm_gateway
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._trace_store = trace_store or InMemoryTraceStore()
         self._memory = memory_provider
+        self._usage_recorder = usage_recorder
 
     def build_context(self, req: ChatRequest) -> ExecutionContext:
         #//- dựng ExecutionContext bất biến từ request đầu vào
@@ -268,6 +271,15 @@ class ExecutionPipeline:
                 llm_calls=1,
                 model_breakdown={llm_res.model: llm_res.total_tokens} if llm_res.model else {},
             )
+            if self._usage_recorder is not None:
+                await self._usage_recorder.record(
+                    ctx=ctx,
+                    model=llm_res.model,
+                    prompt_tokens=llm_res.prompt_tokens,
+                    completion_tokens=llm_res.completion_tokens,
+                    total_tokens=llm_res.total_tokens,
+                    feature=f"agent:{agent.id}",
+                )
             self._trace_store.add(
                 TraceRecord(
                     trace_id=ctx.trace_id,
@@ -429,6 +441,9 @@ class ExecutionPipeline:
 
         redactor = RedactedThinkingBuffer()
         voice_buf = _VoiceSentenceBuffer() if ctx.channel == "voice" else None
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
         t2 = time.perf_counter()
 
         try:
@@ -437,6 +452,10 @@ class ExecutionPipeline:
                     model = chunk.model
                 if chunk.tier_name:
                     tier_name = chunk.tier_name
+                if chunk.prompt_tokens or chunk.completion_tokens or chunk.total_tokens:
+                    prompt_tokens = chunk.prompt_tokens
+                    completion_tokens = chunk.completion_tokens
+                    total_tokens = chunk.total_tokens or (prompt_tokens + completion_tokens)
                 if chunk.delta:
                     safe_text = redactor.feed(chunk.delta)
                     if voice_buf is not None:
@@ -464,6 +483,22 @@ class ExecutionPipeline:
             full_reply = "".join(collected).strip()
             await self._persist_turn(ctx, req, full_reply)
             total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+            usage = UsageSummaryDTO(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                llm_calls=1,
+                model_breakdown={model: total_tokens} if model else {},
+            )
+            if self._usage_recorder is not None:
+                await self._usage_recorder.record(
+                    ctx=ctx,
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    feature=f"agent:{agent.id}",
+                )
             self._trace_store.add(
                 TraceRecord(
                     trace_id=ctx.trace_id,
@@ -480,6 +515,7 @@ class ExecutionPipeline:
                     reply_preview=full_reply[:500],
                     model=model,
                     tier_name=tier_name,
+                    total_tokens=total_tokens,
                     latency_ms=total_ms,
                     steps=steps,
                 )
@@ -493,6 +529,7 @@ class ExecutionPipeline:
                     "model": model,
                     "tier_name": tier_name,
                     "reply": full_reply,
+                    "usage": usage.model_dump(),
                     "steps": [step.model_dump() for step in steps],
                 },
             )

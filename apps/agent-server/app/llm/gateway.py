@@ -211,14 +211,23 @@ class TieredLLMGateway:
             "model": tier.model,
             "messages": messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             kwargs["tools"] = tools
         stream = await client.chat.completions.create(**kwargs)
         last_model = tier.model
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
         async for event in stream:
             if getattr(event, "model", None):
                 last_model = event.model
+            usage = getattr(event, "usage", None)
+            if usage is not None:
+                prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+                total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
             choices = getattr(event, "choices", None) or []
             if not choices:
                 continue
@@ -231,7 +240,15 @@ class TieredLLMGateway:
                     model=last_model,
                     done=False,
                 )
-        yield LLMChunk(delta="", tier_name=tier.name, model=last_model, done=True)
+        yield LLMChunk(
+            delta="",
+            tier_name=tier.name,
+            model=last_model,
+            done=True,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+        )
 
     async def stream(
         self,
