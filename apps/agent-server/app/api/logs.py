@@ -80,8 +80,8 @@ def _get_log_buffer(request: Request) -> InMemoryLogBuffer:
 
 @router.get("/logs", response_class=HTMLResponse)
 async def logs_dashboard() -> HTMLResponse:
-    #//- trả trang html quan sát trace và log (không nhúng bất kỳ api key nào vào html)
-    html_path = WEB_DIR / "logs.html"
+    #//- dùng chung trang hợp nhất playground.html (js tự mở sẵn tab logs khi pathname là /logs)
+    html_path = WEB_DIR / "playground.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 

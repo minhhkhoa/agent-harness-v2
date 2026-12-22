@@ -50,6 +50,7 @@ class UsageTenantBucket(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
     llm_calls: int = 0
 
 
@@ -63,6 +64,7 @@ class UsageReportResponse(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
     llm_calls: int = 0
     model_breakdown: dict[str, int] = Field(default_factory=dict)
     feature_breakdown: dict[str, int] = Field(default_factory=dict)
@@ -81,6 +83,7 @@ class UsageRecorder(Protocol):
         total_tokens: int,
         feature: str = "default",
         date_str: str | None = None,
+        cached_tokens: int = 0,
     ) -> None: ...
 
 
@@ -108,6 +111,7 @@ class RedisUsageStore:
         total_tokens: int,
         feature: str = "default",
         date_str: str | None = None,
+        cached_tokens: int = 0,
     ) -> None:
         #//- cộng dồn token và llm_calls nguyên tử trong 1 transaction redis
         project = _normalize_project(ctx.project_code)
@@ -119,6 +123,7 @@ class RedisUsageStore:
         safe_prompt = max(0, int(prompt_tokens))
         safe_completion = max(0, int(completion_tokens))
         safe_total = max(0, int(total_tokens)) if total_tokens else (safe_prompt + safe_completion)
+        safe_cached = max(0, int(cached_tokens))
         model_key = (model or "unknown").strip() or "unknown"
         feature_key = (feature or "default").strip() or "default"
 
@@ -129,6 +134,7 @@ class RedisUsageStore:
             pipe.hincrby(day_hash_key, "prompt_tokens", safe_prompt)
             pipe.hincrby(day_hash_key, "completion_tokens", safe_completion)
             pipe.hincrby(day_hash_key, "total_tokens", safe_total)
+            pipe.hincrby(day_hash_key, "cached_tokens", safe_cached)
             pipe.hincrby(day_hash_key, "llm_calls", 1)
             pipe.hincrby(day_hash_key, f"model:{model_key}", safe_total)
             pipe.hincrby(day_hash_key, f"feature:{feature_key}", safe_total)
@@ -183,23 +189,27 @@ class RedisUsageStore:
                 p_tok = int(data.get("prompt_tokens", 0))
                 c_tok = int(data.get("completion_tokens", 0))
                 t_tok = int(data.get("total_tokens", 0))
+                cached_tok = int(data.get("cached_tokens", 0))
                 calls = int(data.get("llm_calls", 0))
 
                 report.prompt_tokens += p_tok
                 report.completion_tokens += c_tok
                 report.total_tokens += t_tok
+                report.cached_tokens += cached_tok
                 report.llm_calls += calls
 
                 tenant_bucket = report.tenant_breakdown.setdefault(tenant, UsageTenantBucket())
                 tenant_bucket.prompt_tokens += p_tok
                 tenant_bucket.completion_tokens += c_tok
                 tenant_bucket.total_tokens += t_tok
+                tenant_bucket.cached_tokens += cached_tok
                 tenant_bucket.llm_calls += calls
 
                 day_bucket = report.daily_breakdown.setdefault(raw_day, UsageTenantBucket())
                 day_bucket.prompt_tokens += p_tok
                 day_bucket.completion_tokens += c_tok
                 day_bucket.total_tokens += t_tok
+                day_bucket.cached_tokens += cached_tok
                 day_bucket.llm_calls += calls
 
                 for field, raw_val in data.items():

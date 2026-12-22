@@ -79,6 +79,21 @@ def _is_retryable_error(exc: BaseException) -> bool:
     return isinstance(exc, _RETRYABLE_EXCEPTIONS)
 
 
+def _extract_cached_tokens(usage: Any) -> int:
+    #//- trích xuất cached tokens theo chuẩn openai (prompt_tokens_details) hoặc deepseek (prompt_cache_hit_tokens)
+    if usage is None:
+        return 0
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        cached = getattr(details, "cached_tokens", None)
+        if cached is not None:
+            return max(0, int(cached))
+    hit_tokens = getattr(usage, "prompt_cache_hit_tokens", None)
+    if hit_tokens is not None:
+        return max(0, int(hit_tokens))
+    return 0
+
+
 def _tier_cache_key(tier: LLMProviderConfig) -> tuple[str, str | None, str, float]:
     #//- tạo khóa cache ổn định cho AsyncOpenAI client theo đúng thông số kết nối của tier
     return (tier.name, tier.base_url, tier.api_key, tier.timeout_seconds)
@@ -161,6 +176,7 @@ class TieredLLMGateway:
             prompt_tokens=usage.prompt_tokens if usage else 0,
             completion_tokens=usage.completion_tokens if usage else 0,
             total_tokens=usage.total_tokens if usage else 0,
+            cached_tokens=_extract_cached_tokens(usage),
         )
 
     async def invoke(
@@ -220,6 +236,7 @@ class TieredLLMGateway:
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
+        cached_tokens = 0
         async for event in stream:
             if getattr(event, "model", None):
                 last_model = event.model
@@ -228,6 +245,7 @@ class TieredLLMGateway:
                 prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
                 completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
                 total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+                cached_tokens = _extract_cached_tokens(usage)
             choices = getattr(event, "choices", None) or []
             if not choices:
                 continue
@@ -248,6 +266,7 @@ class TieredLLMGateway:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
+            cached_tokens=cached_tokens,
         )
 
     async def stream(

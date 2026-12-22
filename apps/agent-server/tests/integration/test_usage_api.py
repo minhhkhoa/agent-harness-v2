@@ -83,6 +83,7 @@ class _FailingUsageRecorder:
         total_tokens: int,
         feature: str = "default",
         date_str: str | None = None,
+        cached_tokens: int = 0,
     ) -> None:
         raise RuntimeError("redis temporarily unavailable")
 
@@ -114,6 +115,7 @@ class _MeteredLLMGateway:
             prompt_tokens=12,
             completion_tokens=8,
             total_tokens=20,
+            cached_tokens=6,
         )
 
     async def stream(
@@ -132,6 +134,7 @@ class _MeteredLLMGateway:
             prompt_tokens=18,
             completion_tokens=12,
             total_tokens=30,
+            cached_tokens=9,
         )
 
 
@@ -191,6 +194,7 @@ async def test_chat_and_stream_record_usage_and_usage_endpoint_aggregates() -> N
             "prompt_tokens": 12,
             "completion_tokens": 8,
             "total_tokens": 20,
+            "cached_tokens": 6,
             "llm_calls": 1,
             "model_breakdown": {"model-sync": 20},
         }
@@ -211,6 +215,7 @@ async def test_chat_and_stream_record_usage_and_usage_endpoint_aggregates() -> N
             "prompt_tokens": 18,
             "completion_tokens": 12,
             "total_tokens": 30,
+            "cached_tokens": 9,
             "llm_calls": 1,
             "model_breakdown": {"model-stream": 30},
         }
@@ -218,6 +223,7 @@ async def test_chat_and_stream_record_usage_and_usage_endpoint_aggregates() -> N
         u_loc_01 = await client.get("/api/agent/usage?project_code=demo&tenant_id=loc_01", headers=headers)
         assert u_loc_01.status_code == 200
         assert u_loc_01.json()["total_tokens"] == 20
+        assert u_loc_01.json()["cached_tokens"] == 6
         assert u_loc_01.json()["llm_calls"] == 1
         assert u_loc_01.json()["feature_breakdown"] == {"agent:support_bot": 20}
 
@@ -225,6 +231,7 @@ async def test_chat_and_stream_record_usage_and_usage_endpoint_aggregates() -> N
         assert u_all.status_code == 200
         body_all = u_all.json()
         assert body_all["total_tokens"] == 50
+        assert body_all["cached_tokens"] == 15
         assert body_all["llm_calls"] == 2
         assert body_all["model_breakdown"] == {"model-sync": 20, "model-stream": 30}
         assert set(body_all["tenant_breakdown"].keys()) == {"loc_01", "loc_02"}

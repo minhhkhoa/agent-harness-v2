@@ -17,10 +17,11 @@ class ChatMessage(BaseModel):
 
 
 class UsageSummaryDTO(BaseModel):
-    #//- tóm tắt token của lượt chạy (mở rộng đầy đủ model_breakdown ở slice 3)
+    #//- tóm tắt token của lượt chạy (kèm cached_tokens và model_breakdown)
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
     llm_calls: int = 1
     model_breakdown: dict[str, int] = Field(default_factory=dict)
 

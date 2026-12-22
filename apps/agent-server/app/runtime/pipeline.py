@@ -279,6 +279,7 @@ class ExecutionPipeline:
                 prompt_tokens=llm_res.prompt_tokens,
                 completion_tokens=llm_res.completion_tokens,
                 total_tokens=llm_res.total_tokens,
+                cached_tokens=llm_res.cached_tokens,
                 llm_calls=1,
                 model_breakdown={llm_res.model: llm_res.total_tokens} if llm_res.model else {},
             )
@@ -290,6 +291,7 @@ class ExecutionPipeline:
                         prompt_tokens=llm_res.prompt_tokens,
                         completion_tokens=llm_res.completion_tokens,
                         total_tokens=llm_res.total_tokens,
+                        cached_tokens=llm_res.cached_tokens,
                         feature=f"agent:{agent.id}",
                     )
                 except Exception:
@@ -463,6 +465,7 @@ class ExecutionPipeline:
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
+        cached_tokens = 0
         t2 = time.perf_counter()
 
         try:
@@ -471,10 +474,11 @@ class ExecutionPipeline:
                     model = chunk.model
                 if chunk.tier_name:
                     tier_name = chunk.tier_name
-                if chunk.prompt_tokens or chunk.completion_tokens or chunk.total_tokens:
+                if chunk.prompt_tokens or chunk.completion_tokens or chunk.total_tokens or chunk.cached_tokens:
                     prompt_tokens = chunk.prompt_tokens
                     completion_tokens = chunk.completion_tokens
                     total_tokens = chunk.total_tokens or (prompt_tokens + completion_tokens)
+                    cached_tokens = chunk.cached_tokens
                 if chunk.delta:
                     safe_text = redactor.feed(chunk.delta)
                     if voice_buf is not None:
@@ -515,6 +519,7 @@ class ExecutionPipeline:
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
+                cached_tokens=cached_tokens,
                 llm_calls=1,
                 model_breakdown={model: total_tokens} if model else {},
             )
@@ -526,6 +531,7 @@ class ExecutionPipeline:
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
                         total_tokens=total_tokens,
+                        cached_tokens=cached_tokens,
                         feature=f"agent:{agent.id}",
                     )
                 except Exception:

@@ -132,6 +132,7 @@ class _SpyUsageRecorder:
         total_tokens: int,
         feature: str = "default",
         date_str: str | None = None,
+        cached_tokens: int = 0,
     ) -> None:
         self.records.append(
             {

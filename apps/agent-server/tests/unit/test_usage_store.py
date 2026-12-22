@@ -74,10 +74,10 @@ async def test_usage_store_isolation_transaction_and_filters() -> None:
     redis = _FakeUsageRedis()
     store = RedisUsageStore(redis)  # type: ignore[arg-type]
 
-    await store.record(_ctx("demo", "default"), "gpt-a", 10, 5, 15, feature="agent:bot_1", date_str="2026-11-10")
-    await store.record(_ctx("demo", "loc_01"), "gpt-a", 20, 10, 30, feature="agent:bot_1", date_str="2026-12-01")
-    await store.record(_ctx("demo", "loc_01"), "gpt-b", 40, 20, 60, feature="summarizer", date_str="2026-12-15")
-    await store.record(_ctx("other", "loc_01"), "gpt-c", 100, 100, 200, feature="agent:other", date_str="2026-12-15")
+    await store.record(_ctx("demo", "default"), "gpt-a", 10, 5, 15, feature="agent:bot_1", date_str="2026-11-10", cached_tokens=4)
+    await store.record(_ctx("demo", "loc_01"), "gpt-a", 20, 10, 30, feature="agent:bot_1", date_str="2026-12-01", cached_tokens=10)
+    await store.record(_ctx("demo", "loc_01"), "gpt-b", 40, 20, 60, feature="summarizer", date_str="2026-12-15", cached_tokens=20)
+    await store.record(_ctx("other", "loc_01"), "gpt-c", 100, 100, 200, feature="agent:other", date_str="2026-12-15", cached_tokens=50)
 
     assert redis.executed_transactions == 4
 
@@ -85,6 +85,7 @@ async def test_usage_store_isolation_transaction_and_filters() -> None:
     assert rep_loc_dec.prompt_tokens == 60
     assert rep_loc_dec.completion_tokens == 30
     assert rep_loc_dec.total_tokens == 90
+    assert rep_loc_dec.cached_tokens == 30
     assert rep_loc_dec.llm_calls == 2
     assert rep_loc_dec.model_breakdown == {"gpt-a": 30, "gpt-b": 60}
     assert rep_loc_dec.feature_breakdown == {"agent:bot_1": 30, "summarizer": 60}
@@ -92,6 +93,7 @@ async def test_usage_store_isolation_transaction_and_filters() -> None:
 
     rep_all = await store.get_usage("demo", tenant_id="all")
     assert rep_all.total_tokens == 105
+    assert rep_all.cached_tokens == 34
     assert rep_all.llm_calls == 3
     assert set(rep_all.tenant_breakdown.keys()) == {"default", "loc_01"}
     assert "gpt-c" not in rep_all.model_breakdown

@@ -162,6 +162,7 @@ class BackgroundSummarizer:
                         prompt_tokens=llm_res.prompt_tokens,
                         completion_tokens=llm_res.completion_tokens,
                         total_tokens=llm_res.total_tokens,
+                        cached_tokens=llm_res.cached_tokens,
                         feature="memory:summarizer",
                     )
                 except Exception:
