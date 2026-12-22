@@ -39,7 +39,7 @@
    - `docs/ROADMAP.md` (chỉ thực hiện đúng **Slice hiện tại** được giao)
 2. **Contract trước, logic sau:** luôn định nghĩa Pydantic schema / `Protocol` interface trước khi viết implementation.
 3. **Không làm tràn phạm vi:** không tự ý code trước tính năng của Slice sau.
-4. **Code xong phải kèm test:** mỗi Slice bắt buộc có test tự động (unit/integration) và pass lệnh test nghiệm thu trước khi đánh dấu `[x]` trong `docs/ROADMAP.md`.
+4. **Code xong phải kèm test:** mỗi Slice bắt buộc có test tự động (unit/integration) và pass lệnh test nghiệm thu và đặc biệt chờ người dùng xác nhận pass slice trước khi đánh dấu `[x]` trong `docs/ROADMAP.md`.
 
 ---
 

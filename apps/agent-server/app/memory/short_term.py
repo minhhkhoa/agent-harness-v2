@@ -1,4 +1,6 @@
 #//- redis checkpointer cô lập theo (project_code, tenant_id, session_id) kèm sliding window
+from typing import Protocol
+
 from redis.asyncio import Redis
 
 from app.core.context import ExecutionContext
@@ -8,6 +10,11 @@ from app.memory.contract import (
     MemoryWindow,
     utc_now_iso,
 )
+
+
+class _SummarizerHook(Protocol):
+    #//- hook gọi tác vụ nền tóm tắt hội thoại khi cần
+    def schedule(self, ctx: ExecutionContext) -> object: ...
 
 
 def _normalize_segment(value: str | None, field_name: str, fallback: str | None = None) -> str:
@@ -28,6 +35,7 @@ class RedisShortTermMemory:
         key_prefix: str = "agent_brain",
         max_history_messages: int = 60,
         ttl_seconds: int = 604800,
+        summarizer: _SummarizerHook | None = None,
     ) -> None:
         if max_history_messages < 1:
             raise ValueError("max_history_messages must be >= 1")
@@ -37,8 +45,13 @@ class RedisShortTermMemory:
         self._prefix = key_prefix.strip(":")
         self._max_history_messages = max_history_messages
         self._ttl_seconds = ttl_seconds
-        #//- giới hạn lưu trữ an toàn để vừa giữ tin cũ cho summarizer (bước 3.2) vừa tránh phình ram vô hạn
+        #//- giới hạn lưu trữ an toàn để vừa giữ tin cũ cho summarizer vừa tránh phình ram vô hạn
         self._storage_cap = max(max_history_messages * 4, 200)
+        self._summarizer = summarizer
+
+    def set_summarizer(self, summarizer: _SummarizerHook | None) -> None:
+        #//- gắn background summarizer sau khi khởi tạo để tránh phụ thuộc vòng
+        self._summarizer = summarizer
 
     def checkpoint_key(self, ctx: ExecutionContext) -> str:
         #//- định dạng key chuẩn agent_brain:{project_code}:{tenant_id}:cp:{session_id}
@@ -101,5 +114,10 @@ class RedisShortTermMemory:
         return next_state
 
     async def summarize_if_needed(self, ctx: ExecutionContext) -> bool:
-        #//- hook cho background auto summarizer sẽ triển khai ở bước 3.2
-        return False
+        #//- kích hoạt background auto summarizer nếu số tin nhắn vượt max_history_messages
+        if self._summarizer is None:
+            return False
+        state = await self.load_checkpoint(ctx)
+        if len(state.messages) <= self._max_history_messages:
+            return False
+        return self._summarizer.schedule(ctx) is not None

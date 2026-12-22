@@ -21,6 +21,7 @@ from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
 from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
 from app.memory.short_term import RedisShortTermMemory
+from app.memory.summarizer import BackgroundSummarizer
 from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
@@ -52,18 +53,31 @@ def _build_lifespan(app_settings: Settings):
         app.state.llm_gateway = llm_gateway
 
         redis_client: Redis | None = None
+        summarizer: BackgroundSummarizer | None = None
         if app_settings.redis_url and app_settings.redis_url.strip():
             redis_client = Redis.from_url(app_settings.redis_url.strip(), decode_responses=True)
             registry = RedisRegistry(redis_client)
+            usage_store = RedisUsageStore(redis_client=redis_client)
             memory = RedisShortTermMemory(
                 redis_client=redis_client,
                 max_history_messages=app_settings.max_history_messages,
                 ttl_seconds=app_settings.checkpoint_ttl_seconds,
             )
-            usage_store = RedisUsageStore(redis_client=redis_client)
+            keep_recent = max(1, min(20, app_settings.max_history_messages - 1)) if app_settings.max_history_messages > 1 else 1
+            if app_settings.max_history_messages >= 2 and llm_gateway is not None:
+                summarizer = BackgroundSummarizer(
+                    memory=memory,
+                    redis_client=redis_client,
+                    llm_gateway=llm_gateway,
+                    usage_recorder=usage_store,
+                    trigger_messages=app_settings.max_history_messages,
+                    keep_recent_messages=keep_recent,
+                )
+                memory.set_summarizer(summarizer)
             app.state.redis = redis_client
             app.state.registry = registry
             app.state.memory = memory
+            app.state.summarizer = summarizer
             app.state.history_checker = memory
             app.state.usage_store = usage_store
             app.state.pipeline = ExecutionPipeline(
@@ -78,6 +92,7 @@ def _build_lifespan(app_settings: Settings):
             app.state.redis = None
             app.state.registry = None
             app.state.memory = None
+            app.state.summarizer = None
             app.state.history_checker = None
             app.state.usage_store = None
             app.state.pipeline = None
@@ -86,6 +101,8 @@ def _build_lifespan(app_settings: Settings):
             yield
         finally:
             root_logger.removeHandler(log_handler)
+            if summarizer is not None:
+                await summarizer.aclose()
             if llm_gateway is not None:
                 await llm_gateway.aclose()
             if redis_client is not None:

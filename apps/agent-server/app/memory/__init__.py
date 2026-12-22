@@ -1,4 +1,4 @@
-#//- export public contract và redis checkpointer cho package memory
+#//- export public contract, redis checkpointer và background summarizer cho package memory
 from app.memory.contract import (
     MemoryCheckpointState,
     MemoryMessage,
@@ -6,8 +6,10 @@ from app.memory.contract import (
     MemoryWindow,
 )
 from app.memory.short_term import RedisShortTermMemory
+from app.memory.summarizer import BackgroundSummarizer
 
 __all__ = [
+    "BackgroundSummarizer",
     "MemoryCheckpointState",
     "MemoryMessage",
     "MemoryProvider",

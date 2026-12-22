@@ -1,0 +1,172 @@
+#//- background auto summarizer chạy nền có distributed redis lock chống race condition
+import asyncio
+import logging
+from typing import Protocol
+from uuid import uuid4
+
+from redis.asyncio import Redis
+
+from app.analytics.usage_store import UsageRecorder
+from app.core.context import ExecutionContext
+from app.llm.contract import LLMGateway
+from app.memory.contract import MemoryCheckpointState, MemoryMessage, utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+#//- lua script xóa lock chỉ khi đúng chủ sở hữu để tránh xóa nhầm lock của worker khác
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) "
+    "else return 0 end"
+)
+
+_SUMMARIZER_SYSTEM_PROMPT = (
+    "You are a conversation memory summarizer. "
+    "Produce a concise, factual summary preserving key user preferences, decisions, entities, and unresolved tasks. "
+    "Keep the summary in the same primary language as the conversation."
+)
+
+
+class CheckpointStore(Protocol):
+    #//- giao diện tối thiểu của checkpointer để summarizer đọc/ghi không phụ thuộc vòng
+    async def load_checkpoint(self, ctx: ExecutionContext) -> MemoryCheckpointState: ...
+
+    async def save_checkpoint(self, ctx: ExecutionContext, state: MemoryCheckpointState) -> None: ...
+
+
+class BackgroundSummarizer:
+    #//- tóm tắt phần hội thoại cũ ở background khi vượt ngưỡng, không block luồng stream
+    def __init__(
+        self,
+        memory: CheckpointStore,
+        redis_client: Redis,
+        llm_gateway: LLMGateway | None,
+        usage_recorder: UsageRecorder | None = None,
+        key_prefix: str = "agent_brain",
+        trigger_messages: int = 60,
+        keep_recent_messages: int = 20,
+        lock_ttl_seconds: int = 60,
+    ) -> None:
+        if trigger_messages < 2:
+            raise ValueError("trigger_messages must be >= 2")
+        if keep_recent_messages < 1 or keep_recent_messages >= trigger_messages:
+            raise ValueError("keep_recent_messages must be >= 1 and < trigger_messages")
+        self._memory = memory
+        self._redis = redis_client
+        self._llm_gateway = llm_gateway
+        self._usage_recorder = usage_recorder
+        self._prefix = key_prefix.strip(":")
+        self._trigger_messages = trigger_messages
+        self._keep_recent_messages = keep_recent_messages
+        self._lock_ttl_seconds = max(5, lock_ttl_seconds)
+        self._tasks: set[asyncio.Task[bool]] = set()
+
+    def lock_key(self, ctx: ExecutionContext) -> str:
+        #//- khóa distributed lock cô lập theo đúng (project_code, tenant_id, session_id)
+        return f"{self._prefix}:{ctx.project_code.strip()}:{(ctx.tenant_id or 'default').strip()}:cp_lock:{ctx.session_id.strip()}"
+
+    def _build_messages(self, existing_summary: str | None, older_messages: list[MemoryMessage]) -> list[dict[str, str]]:
+        #//- ghép summary cũ (nếu có) và đoạn hội thoại cần nén thành prompt cho llm
+        transcript_lines = [f"{m.role}: {m.content}" for m in older_messages]
+        parts: list[str] = []
+        if existing_summary and existing_summary.strip():
+            parts.append(f"Existing summary:\n{existing_summary.strip()}")
+        parts.append("Older messages to fold into the summary:\n" + "\n".join(transcript_lines))
+        return [
+            {"role": "system", "content": _SUMMARIZER_SYSTEM_PROMPT},
+            {"role": "user", "content": "\n\n".join(parts)},
+        ]
+
+    async def _release_lock(self, key: str, token: str) -> None:
+        #//- giải phóng distributed lock an toàn theo đúng owner token
+        try:
+            await self._redis.eval(_RELEASE_LOCK_LUA, 1, key, token)  # type: ignore[misc]
+        except Exception:
+            logger.exception("failed to release summarizer lock: %s", key)
+
+    async def summarize_if_needed(self, ctx: ExecutionContext) -> bool:
+        #//- chạy tóm tắt đồng bộ nếu vượt ngưỡng và chiếm được lock; trả True nếu đã cập nhật summary
+        if self._llm_gateway is None:
+            return False
+
+        key = self.lock_key(ctx)
+        token = uuid4().hex
+        acquired = await self._redis.set(key, token, nx=True, ex=self._lock_ttl_seconds)
+        if not acquired:
+            return False
+
+        try:
+            state = await self._memory.load_checkpoint(ctx)
+            if len(state.messages) <= self._trigger_messages:
+                return False
+
+            cutoff = len(state.messages) - self._keep_recent_messages
+            if cutoff <= 0:
+                return False
+
+            older = state.messages[:cutoff]
+            prompt_messages = self._build_messages(state.summary, older)
+            llm_res = await self._llm_gateway.invoke(
+                prompt_messages,
+                tools=None,
+                context=ctx,
+                feature="memory:summarizer",
+            )
+            new_summary = llm_res.content.strip()
+            if not new_summary:
+                return False
+
+            if self._usage_recorder is not None:
+                await self._usage_recorder.record(
+                    ctx=ctx,
+                    model=llm_res.model,
+                    prompt_tokens=llm_res.prompt_tokens,
+                    completion_tokens=llm_res.completion_tokens,
+                    total_tokens=llm_res.total_tokens,
+                    feature="memory:summarizer",
+                )
+
+            #//- đọc lại checkpoint mới nhất để giữ nguyên tin nhắn phát sinh trong lúc llm đang tóm tắt
+            latest_state = await self._memory.load_checkpoint(ctx)
+            remaining = latest_state.messages[cutoff:] if len(latest_state.messages) >= cutoff else list(latest_state.messages)
+            await self._memory.save_checkpoint(
+                ctx,
+                MemoryCheckpointState(
+                    messages=remaining,
+                    summary=new_summary,
+                    updated_at=utc_now_iso(),
+                ),
+            )
+            return True
+        finally:
+            await self._release_lock(key, token)
+
+    def schedule(self, ctx: ExecutionContext) -> asyncio.Task[bool] | None:
+        #//- đẩy tác vụ tóm tắt sang background loop để không block phản hồi sync/sse stream
+        if self._llm_gateway is None:
+            return None
+
+        async def _runner() -> bool:
+            try:
+                return await self.summarize_if_needed(ctx)
+            except Exception:
+                logger.exception(
+                    "background summarizer failed for project=%s tenant=%s session=%s",
+                    ctx.project_code,
+                    ctx.tenant_id,
+                    ctx.session_id,
+                )
+                return False
+
+        task = asyncio.create_task(_runner())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def aclose(self) -> None:
+        #//- chờ hoặc hủy sạch các task tóm tắt nền khi server shutdown
+        if not self._tasks:
+            return
+        pending = list(self._tasks)
+        self._tasks.clear()
+        await asyncio.gather(*pending, return_exceptions=True)
