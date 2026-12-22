@@ -39,6 +39,27 @@ class Settings(BaseSettings):
         description="ttl của checkpoint trên redis (giây); 0 là không hết hạn",
     )
 
+    #//- cấu hình built-in tools & tối ưu ảnh vision (slice 4a)
+    tavily_api_key: str | None = Field(
+        default=None,
+        description="api key tavily dùng cho search_web; để rỗng sẽ fallback duckduckgo",
+    )
+    vision_force_base64: bool = Field(
+        default=True,
+        description="luôn chuyển ảnh sang data uri base64 trước khi gửi vision llm",
+    )
+    vision_image_max_dim: int = Field(
+        default=1536,
+        ge=64,
+        description="kích thước cạnh dài tối đa khi nén/resize ảnh vision",
+    )
+    vision_image_quality: int = Field(
+        default=85,
+        ge=1,
+        le=100,
+        description="chất lượng nén jpeg/webp khi tối ưu ảnh vision",
+    )
+
     #//- cấu hình llm 3 tầng cho step 1.4, để rỗng khi chưa dùng
     llm_tier1_base_url: str | None = Field(default=None)
     llm_tier1_api_key: str | None = Field(default=None)
