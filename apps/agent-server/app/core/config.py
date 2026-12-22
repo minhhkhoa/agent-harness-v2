@@ -60,6 +60,21 @@ class Settings(BaseSettings):
         description="chất lượng nén jpeg/webp khi tối ưu ảnh vision",
     )
 
+    #//- cấu hình ký hmac-sha256 cho http tool mode proxy (slice 4.5)
+    proxy_signing_secrets: str | None = Field(
+        default=None,
+        description="json map project_code -> signing_secret nạp từ env (cấm lưu raw secret trong redis)",
+    )
+    proxy_require_signature: bool = Field(
+        default=False,
+        description="nếu bật sẽ fail-fast khi gọi proxy mà project_code chưa cấu hình signing_secret",
+    )
+    proxy_signature_ttl_seconds: int = Field(
+        default=300,
+        ge=1,
+        description="độ lệch thời gian tối đa (giây) cho X-Timestamp khi verify chữ ký chống replay",
+    )
+
     #//- cấu hình llm 3 tầng cho step 1.4, để rỗng khi chưa dùng
     llm_tier1_base_url: str | None = Field(default=None)
     llm_tier1_api_key: str | None = Field(default=None)

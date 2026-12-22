@@ -1,16 +1,24 @@
-#//- declarative http tool executor hỗ trợ proxy/direct, 403 classifier, circuit breaker và rate limit
+#//- declarative http tool executor hỗ trợ proxy/direct, hmac signing, 403 classifier, circuit breaker và rate limit
+import json
 import time
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from app.core.config import Settings, get_settings
 from app.core.context import ExecutionContext
 from app.core.http_client import BaseToolHttpClient
 from app.tools.builtin.ssrf_guard import SSRFBlockedError, validate_public_url
 from app.tools.circuit_breaker import BreakerKey, CircuitBreaker, TenantRateLimiter
 from app.tools.contract import ToolContract, ToolResult
 from app.tools.http_executor.forbidden_classifier import _classify_forbidden_intent
+from app.tools.http_executor.proxy_auth import (
+    extract_sign_path,
+    get_pass_through_token,
+    resolve_proxy_signing_secret,
+    sign_proxy_request,
+)
 from app.tools.registry import ToolRegistry
 
 _QUERY_METHODS = {"GET", "DELETE", "HEAD"}
@@ -20,6 +28,8 @@ _INTERNAL_TRACE_HEADERS = {
     "x-staff-id",
     "x-session-id",
     "x-tool-call-id",
+    "x-timestamp",
+    "x-signature",
 }
 
 
@@ -31,10 +41,12 @@ class HttpToolExecutor:
         *,
         circuit_breaker: CircuitBreaker | None = None,
         rate_limiter: TenantRateLimiter | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self._http_client = http_client
         self._circuit_breaker = circuit_breaker or CircuitBreaker()
         self._rate_limiter = rate_limiter or TenantRateLimiter()
+        self._settings = settings
 
     def _resolve_url(self, contract: ToolContract) -> str:
         #//- dựng url đích hoàn toàn theo metadata của từng tool (cấm fallback url toàn cục giữa các dự án)
@@ -67,19 +79,30 @@ class HttpToolExecutor:
         contract: ToolContract,
         ctx: ExecutionContext,
         tool_call_id: str | None,
+        *,
+        method: str,
+        url: str,
+        body_bytes: bytes,
     ) -> dict[str, str]:
-        #//- lọc bỏ header truy vết nội bộ từ metadata (không phân biệt hoa thường) ở cả proxy lẫn direct
+        #//- lọc bỏ header truy vết nội bộ và header chữ ký từ metadata (không phân biệt hoa thường)
+        pass_through_token = (
+            get_pass_through_token() if contract.execution_mode == "proxy" else None
+        )
         headers: dict[str, str] = {"Accept": "application/json"}
         raw_extra = contract.metadata.get("headers")
         if isinstance(raw_extra, dict):
             for k, v in raw_extra.items():
                 if not isinstance(k, str) or v is None:
                     continue
-                if k.strip().lower() in _INTERNAL_TRACE_HEADERS:
+                lower_key = k.strip().lower()
+                if lower_key in _INTERNAL_TRACE_HEADERS:
+                    continue
+                #//- ưu tiên pass-through token của request hiện tại nếu có ở chế độ proxy
+                if pass_through_token and lower_key == "authorization":
                     continue
                 headers[k] = str(v)
 
-        #//- chỉ gắn lại bộ header truy vết chuẩn từ ExecutionContext khi ở chế độ proxy
+        #//- chỉ gắn bộ header truy vết, pass-through token và chữ ký hmac khi ở chế độ proxy
         if contract.execution_mode == "proxy":
             headers["X-Tenant-Id"] = ctx.tenant_id
             headers["x-session-id"] = ctx.session_id
@@ -87,6 +110,28 @@ class HttpToolExecutor:
                 headers["X-Staff-Id"] = ctx.staff_id
             if tool_call_id:
                 headers["x-tool-call-id"] = tool_call_id
+            if pass_through_token:
+                headers["Authorization"] = f"Bearer {pass_through_token}"
+
+            cfg = self._settings or get_settings()
+            secret = resolve_proxy_signing_secret(ctx.project_code, cfg)
+            if not secret and cfg.proxy_require_signature:
+                raise ValueError(
+                    f"project_code '{ctx.project_code}' chưa cấu hình signing_secret cho tool proxy"
+                )
+            if secret:
+                ts_str, signature = sign_proxy_request(
+                    secret=secret,
+                    method=method,
+                    path=extract_sign_path(url),
+                    tenant_id=ctx.tenant_id,
+                    body=body_bytes,
+                )
+                headers["X-Timestamp"] = ts_str
+                headers["X-Signature"] = signature
+
+        if method in _BODY_METHODS:
+            headers.setdefault("Content-Type", "application/json")
 
         return headers
 
@@ -103,6 +148,12 @@ class HttpToolExecutor:
             data = None
         return data, text
 
+    def _serialize_body(self, method: str, args: dict[str, Any]) -> bytes:
+        #//- serialize json một lần duy nhất để byte đem ký hmac khớp 100% với byte gửi đi
+        if method in _QUERY_METHODS:
+            return b""
+        return json.dumps(args, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
     async def _send_request(
         self,
         *,
@@ -110,6 +161,7 @@ class HttpToolExecutor:
         url: str,
         headers: dict[str, str],
         args: dict[str, Any],
+        body_bytes: bytes,
         timeout_seconds: float,
     ) -> httpx.Response:
         #//- tái sử dụng pool async client nếu có để giảm overhead tạo kết nối mới
@@ -122,7 +174,7 @@ class HttpToolExecutor:
         if method in _QUERY_METHODS:
             kwargs["params"] = args
         else:
-            kwargs["json"] = args
+            kwargs["content"] = body_bytes
 
         if isinstance(self._http_client, BaseToolHttpClient):
             return await self._http_client.get_client().request(**kwargs)
@@ -177,7 +229,15 @@ class HttpToolExecutor:
             method = (contract.method or "POST").strip().upper()
             if method not in (_QUERY_METHODS | _BODY_METHODS):
                 raise ValueError(f"http method không được hỗ trợ: {method}")
-            headers = self._build_headers(contract, ctx, tool_call_id)
+            body_bytes = self._serialize_body(method, args)
+            headers = self._build_headers(
+                contract,
+                ctx,
+                tool_call_id,
+                method=method,
+                url=url,
+                body_bytes=body_bytes,
+            )
         except SSRFBlockedError as exc:
             #//- lỗi ssrf xảy ra trước khi gửi http nên chỉ nhả cờ half_open nếu đang thăm dò
             self._circuit_breaker.release_half_open(key)
@@ -207,6 +267,7 @@ class HttpToolExecutor:
                 url=url,
                 headers=headers,
                 args=args,
+                body_bytes=body_bytes,
                 timeout_seconds=contract.timeout_seconds,
             )
         except httpx.TimeoutException as exc:
@@ -294,12 +355,14 @@ def register_http_executor(
     http_client: BaseToolHttpClient | httpx.AsyncClient | None = None,
     circuit_breaker: CircuitBreaker | None = None,
     rate_limiter: TenantRateLimiter | None = None,
+    settings: Settings | None = None,
 ) -> HttpToolExecutor:
     #//- đăng ký http executor cho source='http' trong ToolRegistry
     executor = HttpToolExecutor(
         http_client=http_client,
         circuit_breaker=circuit_breaker,
         rate_limiter=rate_limiter,
+        settings=settings,
     )
     registry.register_executor("http", executor)
     return executor
