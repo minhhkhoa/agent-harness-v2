@@ -182,12 +182,18 @@ async def test_chat_remembers_context_across_pipeline_restart_and_isolates_tenan
             },
         )
         assert r2.status_code == 200
-        roles_and_content = [(m["role"], m["content"]) for m in llm2.calls[-1][1:]]
-        assert roles_and_content == [
+        non_time_msgs = [
+            (m["role"], m["content"])
+            for m in llm2.calls[-1][1:]
+            if not (m["role"] == "system" and m["content"].startswith("<current_time>"))
+        ]
+        assert non_time_msgs == [
             ("user", "Tên anh là Minh"),
             ("assistant", "Đã nhận: Tên anh là Minh"),
             ("user", "Tên anh là gì?"),
         ]
+        assert llm2.calls[-1][-2]["role"] == "system"
+        assert llm2.calls[-1][-2]["content"].startswith("<current_time>")
 
         r3 = await client.post(
             "/api/agent/chat",
@@ -201,9 +207,16 @@ async def test_chat_remembers_context_across_pipeline_restart_and_isolates_tenan
             },
         )
         assert r3.status_code == 200
-        assert [(m["role"], m["content"]) for m in llm2.calls[-1][1:]] == [
+        r3_non_time = [
+            (m["role"], m["content"])
+            for m in llm2.calls[-1][1:]
+            if not (m["role"] == "system" and m["content"].startswith("<current_time>"))
+        ]
+        assert r3_non_time == [
             ("user", "Xin chào chi nhánh 2"),
         ]
+        assert llm2.calls[-1][-2]["role"] == "system"
+        assert llm2.calls[-1][-2]["content"].startswith("<current_time>")
 
 
 @pytest.mark.asyncio
@@ -243,9 +256,15 @@ async def test_stream_and_openai_compat_share_memory_without_duplication() -> No
             },
         )
         assert o2.status_code == 200
-        sent = [(m["role"], m["content"]) for m in llm.calls[-1][1:]]
+        sent = [
+            (m["role"], m["content"])
+            for m in llm.calls[-1][1:]
+            if not (m["role"] == "system" and m["content"].startswith("<current_time>"))
+        ]
         assert sent == [
             ("user", "Chào từ stream"),
             ("assistant", "Stream nhận: Chào từ stream"),
             ("user", "Câu tiếp theo"),
         ]
+        assert llm.calls[-1][-2]["role"] == "system"
+        assert llm.calls[-1][-2]["content"].startswith("<current_time>")

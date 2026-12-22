@@ -4,12 +4,13 @@ from datetime import datetime, timezone
 from app.core.context import ExecutionContext
 from app.core.schemas import AgentMetadata
 from app.prompts import DEFAULT_CHANNEL_PERSONAS, PromptBuilder, PromptBuildInput
+from app.runtime.pipeline import ExecutionPipeline
+from app.runtime.schemas import ChatMessage
 
 
-def test_prompt_builder_renders_core_context_and_dynamic_timezone() -> None:
-    #//- xác nhận utc được quy đổi đúng sang múi giờ truyền vào hoặc default_timezone từ env
+def test_prompt_builder_renders_static_system_prompt_without_ticking_time() -> None:
+    #//- xác nhận system prompt giữ tĩnh để không phá prefix cache, chỉ lưu tên múi giờ cố định
     builder = PromptBuilder(default_timezone="Asia/Ho_Chi_Minh")
-    utc_time = datetime(2026, 5, 10, 17, 30, 0, tzinfo=timezone.utc)
     result = builder.build(
         PromptBuildInput(
             agent_name="Trợ lý Điều phối",
@@ -19,7 +20,6 @@ def test_prompt_builder_renders_core_context_and_dynamic_timezone() -> None:
             tenant_id="loc_01",
             channel="web",
             extra_instructions=["Ưu tiên tiếng Việt có dấu."],
-            now=utc_time,
         )
     )
 
@@ -29,36 +29,58 @@ def test_prompt_builder_renders_core_context_and_dynamic_timezone() -> None:
     assert "loc_01" in result
     assert "web" in result
     assert "Asia/Ho_Chi_Minh" in result
-    assert "11/05/2026 00:30:00 (UTC+7)" in result
+    assert "Thời gian hiện tại" not in result
     assert DEFAULT_CHANNEL_PERSONAS["web"] in result
     assert "Luôn trả lời ngắn gọn, trung thực." in result
     assert "- Ưu tiên tiếng Việt có dấu." in result
 
 
-def test_prompt_builder_overrides_timezone_from_context_and_fallbacks_safely() -> None:
-    #//- xác nhận context.timezone ghi đè default_timezone và fallback utc khi gặp tên múi giờ lỗi
+def test_prompt_builder_runtime_time_message_handles_timezone_and_fallback() -> None:
+    #//- xác nhận thời gian động quy đổi đúng múi giờ và fallback an toàn khi gặp tên múi giờ lỗi
     builder = PromptBuilder(default_timezone="Asia/Ho_Chi_Minh")
-    agent = AgentMetadata(id="agent_intl", name="Global Assistant")
     utc_time = datetime(2026, 5, 10, 17, 30, 0, tzinfo=timezone.utc)
 
-    ny_ctx = ExecutionContext(project_code="global", channel="api", timezone="America/New_York")
-    ny_prompt = builder.from_agent_and_context(agent, ny_ctx, now=utc_time)
-    assert "America/New_York" in ny_prompt
-    assert "10/05/2026 13:30:00 (UTC-4)" in ny_prompt
+    ny_msg = builder.build_runtime_time_message(timezone="America/New_York", now=utc_time)
+    assert "America/New_York" in ny_msg
+    assert "10/05/2026 13:30:00 (UTC-4)" in ny_msg
 
-    invalid_ctx = ExecutionContext(project_code="global", channel="api", timezone="Invalid/Zone")
-    fallback_prompt = builder.from_agent_and_context(agent, invalid_ctx, now=utc_time)
-    assert "Asia/Ho_Chi_Minh" in fallback_prompt
-    assert "11/05/2026 00:30:00 (UTC+7)" in fallback_prompt
+    fallback_msg = builder.build_runtime_time_message(timezone="Invalid/Zone", now=utc_time)
+    assert "Asia/Ho_Chi_Minh" in fallback_msg
+    assert "11/05/2026 00:30:00 (UTC+7)" in fallback_msg
 
     utc_builder = PromptBuilder()
-    utc_prompt = utc_builder.from_agent_and_context(
-        agent,
-        ExecutionContext(project_code="global", channel="api"),
-        now=utc_time,
+    utc_msg = utc_builder.build_runtime_time_message(timezone=None, now=utc_time)
+    assert "(UTC)" in utc_msg
+    assert "10/05/2026 17:30:00 (UTC+0)" in utc_msg
+
+
+def test_pipeline_places_runtime_time_after_history_for_prefix_cache() -> None:
+    #//- đảm bảo prefix (system -> summary -> history) bất biến khi thời gian thực thay đổi
+    pipeline = ExecutionPipeline(registry=object(), llm_gateway=None, prompt_builder=PromptBuilder())  # type: ignore[arg-type]
+    history = [
+        ChatMessage(role="user", content="Xin chào"),
+        ChatMessage(role="assistant", content="Chào anh ạ"),
+    ]
+    msgs_t1 = pipeline._build_llm_messages(
+        "SYS",
+        history,
+        "Hôm nay thứ mấy?",
+        summary="Khách đã chào",
+        runtime_time_message="<current_time>10:00:00</current_time>",
     )
-    assert "(UTC)" in utc_prompt
-    assert "10/05/2026 17:30:00 (UTC+0)" in utc_prompt
+    msgs_t2 = pipeline._build_llm_messages(
+        "SYS",
+        history,
+        "Ngày mai thứ mấy?",
+        summary="Khách đã chào",
+        runtime_time_message="<current_time>10:00:05</current_time>",
+    )
+
+    assert msgs_t1[:4] == msgs_t2[:4]
+    assert msgs_t1[4] == {"role": "system", "content": "<current_time>10:00:00</current_time>"}
+    assert msgs_t1[5] == {"role": "user", "content": "Hôm nay thứ mấy?"}
+    assert msgs_t2[4] == {"role": "system", "content": "<current_time>10:00:05</current_time>"}
+    assert msgs_t2[5] == {"role": "user", "content": "Ngày mai thứ mấy?"}
 
 
 def test_prompt_builder_supports_channel_persona_override_and_voice_default() -> None:

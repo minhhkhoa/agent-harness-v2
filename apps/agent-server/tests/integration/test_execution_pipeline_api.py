@@ -331,9 +331,10 @@ async def test_openai_models_and_chat_completions_sync_stream_and_dedup() -> Non
         sync_body = sync_resp.json()
         assert sync_body["object"] == "chat.completion"
         assert sync_body["choices"][0]["message"]["content"] == "Kết quả đã xử lý xong."
-        #//- dedup phải cắt bỏ "Lượt cũ" và chỉ gửi "Lượt mới" cùng system prompt
+        #//- dedup phải cắt bỏ "Lượt cũ" và chỉ gửi "Lượt mới" kèm system prompt tĩnh và <current_time>
         sent_roles = [m["role"] for m in fake_llm.last_messages]
-        assert sent_roles == ["system", "user"]
+        assert sent_roles == ["system", "system", "user"]
+        assert "<current_time>" in fake_llm.last_messages[1]["content"]
         assert fake_llm.last_messages[-1]["content"] == "Lượt mới"
 
         stream_resp = await client.post(

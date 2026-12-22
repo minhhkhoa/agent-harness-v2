@@ -47,7 +47,6 @@ class PromptBuildInput(BaseModel):
     channel_persona_override: str | None = None
     extra_instructions: list[str] = Field(default_factory=list)
     timezone: str | None = None
-    now: datetime | None = None
 
 
 def _resolve_timezone(tz_name: str | None, fallback: str = DEFAULT_TIMEZONE_FALLBACK) -> tuple[str, ZoneInfo]:
@@ -142,19 +141,33 @@ class PromptBuilder:
             channel=channel,
             channel_instruction=self.resolve_channel_persona(channel, data.channel_persona_override),
             timezone=tz_name,
-            current_time=_format_localized_time(data.now, tz_info),
             extra_instructions=[item.strip() for item in data.extra_instructions if item and item.strip()],
         )
         return _collapse_blank_lines(rendered)
+
+    def build_runtime_time_message(
+        self,
+        timezone: str | None = None,
+        now: datetime | None = None,
+    ) -> str:
+        #//- tạo thông điệp thời gian thực tách riêng để đặt cuối lịch sử, bảo vệ prefix cache
+        tz_name, tz_info = _resolve_timezone(timezone, fallback=self._default_timezone)
+        localized = _format_localized_time(now, tz_info)
+        return (
+            f"<current_time>\n"
+            f"Thời gian hiện tại ({tz_name}): {localized}. "
+            f"Mọi phép tính ngày giờ tương đối (hôm nay, ngày mai, tuần tới...) "
+            f"bắt buộc căn cứ vào mốc này.\n"
+            f"</current_time>"
+        )
 
     def from_agent_and_context(
         self,
         agent: AgentMetadata,
         context: ExecutionContext,
         extra_instructions: list[str] | None = None,
-        now: datetime | None = None,
     ) -> str:
-        #//- tạo prompt trực tiếp từ metadata agent trong redis và execution context của request
+        #//- tạo prompt tĩnh trực tiếp từ metadata agent trong redis và execution context của request
         channel_personas = agent.metadata.get("channel_personas")
         override: str | None = None
         if isinstance(channel_personas, dict):
@@ -173,6 +186,5 @@ class PromptBuilder:
                 channel_persona_override=override,
                 extra_instructions=extra_instructions or [],
                 timezone=context.timezone,
-                now=now,
             )
         )

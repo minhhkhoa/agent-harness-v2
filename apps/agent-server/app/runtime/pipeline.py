@@ -149,8 +149,9 @@ class ExecutionPipeline:
         history: list[ChatMessage],
         user_message: str,
         summary: str | None = None,
+        runtime_time_message: str | None = None,
     ) -> list[dict[str, Any]]:
-        #//- ghép system prompt + tóm tắt cũ (nếu có) + lịch sử + tin nhắn hiện tại cho llm gateway
+        #//- giữ prefix tĩnh (system -> summary -> history) ở đầu và đẩy thời gian thực xuống cuối để tối ưu kv cache
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         if summary and summary.strip():
             messages.append(
@@ -163,8 +164,42 @@ class ExecutionPipeline:
             if item.role == "system":
                 continue
             messages.append({"role": item.role, "content": item.content})
+        if runtime_time_message and runtime_time_message.strip():
+            messages.append({"role": "system", "content": runtime_time_message.strip()})
         messages.append({"role": "user", "content": user_message})
         return messages
+
+    def _log_llm_usage(
+        self,
+        ctx: ExecutionContext,
+        mode: str,
+        model: str,
+        tier_name: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+        cached_tokens: int,
+        latency_ms: float,
+    ) -> None:
+        #//- ghi log token và tỉ lệ cache hit để theo dõi hiệu quả prefix cache từng lượt
+        hit_pct = round((cached_tokens / prompt_tokens) * 100, 1) if prompt_tokens > 0 else 0.0
+        logger.info(
+            "[llm_usage] trace=%s mode=%s project=%s tenant=%s session=%s model=%s tier=%s "
+            "prompt=%d cached=%d (%.1f%%) completion=%d total=%d latency=%.1fms",
+            ctx.trace_id,
+            mode,
+            ctx.project_code,
+            ctx.tenant_id,
+            ctx.session_id,
+            model or "-",
+            tier_name or "-",
+            prompt_tokens,
+            cached_tokens,
+            hit_pct,
+            completion_tokens,
+            total_tokens,
+            latency_ms,
+        )
 
     async def _load_history_and_summary(
         self,
@@ -172,15 +207,36 @@ class ExecutionPipeline:
         request_history: list[ChatMessage],
     ) -> tuple[list[ChatMessage], str | None]:
         #//- nạp cửa sổ bộ nhớ ngắn hạn từ redis (nếu có) rồi nối phần lịch sử mới từ request
+        incoming = [m for m in request_history if m.role != "system"]
         if self._memory is None:
-            return list(request_history), None
+            logger.info(
+                "[memory_load] trace=%s project=%s tenant=%s session=%s source=none incoming=%d",
+                ctx.trace_id,
+                ctx.project_code,
+                ctx.tenant_id,
+                ctx.session_id,
+                len(incoming),
+            )
+            return list(incoming), None
         window = await self._memory.load_window(ctx)
         stored = [
             ChatMessage(role=m.role, content=m.content, name=m.name)
             for m in window.messages
             if m.role != "system"
         ]
-        incoming = [m for m in request_history if m.role != "system"]
+        summary_len = len(window.summary.strip()) if window.summary and window.summary.strip() else 0
+        logger.info(
+            "[memory_load] trace=%s project=%s tenant=%s session=%s source=redis "
+            "stored=%d/%d incoming=%d summary_chars=%d",
+            ctx.trace_id,
+            ctx.project_code,
+            ctx.tenant_id,
+            ctx.session_id,
+            len(stored),
+            window.total_messages,
+            len(incoming),
+            summary_len,
+        )
         return [*stored, *incoming], window.summary
 
     async def _persist_turn(
@@ -200,7 +256,16 @@ class ExecutionPipeline:
         to_save.append(MemoryMessage(role="user", content=req.message))
         to_save.append(MemoryMessage(role="assistant", content=reply))
         await self._memory.append_messages(ctx, to_save)
-        await self._memory.summarize_if_needed(ctx)
+        triggered = await self._memory.summarize_if_needed(ctx)
+        logger.info(
+            "[memory_save] trace=%s project=%s tenant=%s session=%s saved=%d summarizer_triggered=%s",
+            ctx.trace_id,
+            ctx.project_code,
+            ctx.tenant_id,
+            ctx.session_id,
+            len(to_save),
+            bool(triggered),
+        )
 
     def _make_step(
         self,
@@ -243,8 +308,15 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
+            runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
             merged_history, summary = await self._load_history_and_summary(ctx, req.history)
-            llm_messages = self._build_llm_messages(system_prompt, merged_history, req.message, summary=summary)
+            llm_messages = self._build_llm_messages(
+                system_prompt,
+                merged_history,
+                req.message,
+                summary=summary,
+                runtime_time_message=runtime_time_msg,
+            )
             steps.append(
                 self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
             )
@@ -275,6 +347,17 @@ class ExecutionPipeline:
             )
 
             total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+            self._log_llm_usage(
+                ctx=ctx,
+                mode=mode,
+                model=llm_res.model,
+                tier_name=llm_res.tier_name,
+                prompt_tokens=llm_res.prompt_tokens,
+                completion_tokens=llm_res.completion_tokens,
+                total_tokens=llm_res.total_tokens,
+                cached_tokens=llm_res.cached_tokens,
+                latency_ms=total_ms,
+            )
             usage = UsageSummaryDTO(
                 prompt_tokens=llm_res.prompt_tokens,
                 completion_tokens=llm_res.completion_tokens,
@@ -400,8 +483,15 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
+            runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
             merged_history, summary = await self._load_history_and_summary(ctx, req.history)
-            llm_messages = self._build_llm_messages(system_prompt, merged_history, req.message, summary=summary)
+            llm_messages = self._build_llm_messages(
+                system_prompt,
+                merged_history,
+                req.message,
+                summary=summary,
+                runtime_time_message=runtime_time_msg,
+            )
             steps.append(
                 self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
             )
@@ -515,6 +605,17 @@ class ExecutionPipeline:
                     ctx.session_id,
                 )
             total_ms = round((time.perf_counter() - started_at) * 1000, 2)
+            self._log_llm_usage(
+                ctx=ctx,
+                mode=mode,
+                model=model,
+                tier_name=tier_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cached_tokens=cached_tokens,
+                latency_ms=total_ms,
+            )
             usage = UsageSummaryDTO(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
