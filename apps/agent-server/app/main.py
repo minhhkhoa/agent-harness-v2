@@ -18,6 +18,7 @@ from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
 from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
+from app.memory.short_term import RedisShortTermMemory
 from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
@@ -52,17 +53,27 @@ def _build_lifespan(app_settings: Settings):
         if app_settings.redis_url and app_settings.redis_url.strip():
             redis_client = Redis.from_url(app_settings.redis_url.strip(), decode_responses=True)
             registry = RedisRegistry(redis_client)
+            memory = RedisShortTermMemory(
+                redis_client=redis_client,
+                max_history_messages=app_settings.max_history_messages,
+                ttl_seconds=app_settings.checkpoint_ttl_seconds,
+            )
             app.state.redis = redis_client
             app.state.registry = registry
+            app.state.memory = memory
+            app.state.history_checker = memory
             app.state.pipeline = ExecutionPipeline(
                 registry=registry,
                 llm_gateway=llm_gateway,
                 prompt_builder=prompt_builder,
                 trace_store=trace_store,
+                memory_provider=memory,
             )
         else:
             app.state.redis = None
             app.state.registry = None
+            app.state.memory = None
+            app.state.history_checker = None
             app.state.pipeline = None
 
         try:

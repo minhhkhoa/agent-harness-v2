@@ -27,6 +27,18 @@ class Settings(BaseSettings):
     logs_api_key: str | None = Field(default=None, description="api key riêng bảo vệ /api/logs/*")
     redis_url: str | None = Field(default=None, description="chuỗi kết nối redis")
 
+    #//- cấu hình bộ nhớ ngắn hạn (slice 3)
+    max_history_messages: int = Field(
+        default=60,
+        ge=1,
+        description="số tin nhắn tối đa trong sliding window nạp vào llm",
+    )
+    checkpoint_ttl_seconds: int = Field(
+        default=604800,
+        ge=0,
+        description="ttl của checkpoint trên redis (giây); 0 là không hết hạn",
+    )
+
     #//- cấu hình llm 3 tầng cho step 1.4, để rỗng khi chưa dùng
     llm_tier1_base_url: str | None = Field(default=None)
     llm_tier1_api_key: str | None = Field(default=None)

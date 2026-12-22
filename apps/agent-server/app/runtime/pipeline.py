@@ -9,6 +9,7 @@ from app.core.errors import ConfigError, ForbiddenError, NotFoundError
 from app.core.registry import RedisRegistry
 from app.core.schemas import AgentMetadata, EcosystemResponse, ToolMetadata
 from app.llm.contract import LLMGateway
+from app.memory.contract import MemoryMessage, MemoryProvider
 from app.observability.thinking_redactor import (
     RedactedThinkingBuffer,
     clean_voice_stream_seg,
@@ -72,11 +73,13 @@ class ExecutionPipeline:
         llm_gateway: LLMGateway | None,
         prompt_builder: PromptBuilder | None = None,
         trace_store: InMemoryTraceStore | None = None,
+        memory_provider: MemoryProvider | None = None,
     ) -> None:
         self._registry = registry
         self._llm_gateway = llm_gateway
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._trace_store = trace_store or InMemoryTraceStore()
+        self._memory = memory_provider
 
     def build_context(self, req: ChatRequest) -> ExecutionContext:
         #//- dựng ExecutionContext bất biến từ request đầu vào
@@ -140,15 +143,59 @@ class ExecutionPipeline:
         system_prompt: str,
         history: list[ChatMessage],
         user_message: str,
+        summary: str | None = None,
     ) -> list[dict[str, Any]]:
-        #//- ghép system prompt + lịch sử (nếu có) + tin nhắn hiện tại cho llm gateway
+        #//- ghép system prompt + tóm tắt cũ (nếu có) + lịch sử + tin nhắn hiện tại cho llm gateway
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        if summary and summary.strip():
+            messages.append(
+                {
+                    "role": "system",
+                    "content": f"<conversation_summary>\n{summary.strip()}\n</conversation_summary>",
+                }
+            )
         for item in history:
             if item.role == "system":
                 continue
             messages.append({"role": item.role, "content": item.content})
         messages.append({"role": "user", "content": user_message})
         return messages
+
+    async def _load_history_and_summary(
+        self,
+        ctx: ExecutionContext,
+        request_history: list[ChatMessage],
+    ) -> tuple[list[ChatMessage], str | None]:
+        #//- nạp cửa sổ bộ nhớ ngắn hạn từ redis (nếu có) rồi nối phần lịch sử mới từ request
+        if self._memory is None:
+            return list(request_history), None
+        window = await self._memory.load_window(ctx)
+        stored = [
+            ChatMessage(role=m.role, content=m.content, name=m.name)
+            for m in window.messages
+            if m.role != "system"
+        ]
+        incoming = [m for m in request_history if m.role != "system"]
+        return [*stored, *incoming], window.summary
+
+    async def _persist_turn(
+        self,
+        ctx: ExecutionContext,
+        req: ChatRequest,
+        reply: str,
+    ) -> None:
+        #//- lưu lượt hội thoại vừa hoàn tất vào checkpointer và gọi hook summarizer
+        if self._memory is None:
+            return
+        to_save: list[MemoryMessage] = [
+            MemoryMessage(role=m.role, content=m.content, name=m.name)
+            for m in req.history
+            if m.role != "system"
+        ]
+        to_save.append(MemoryMessage(role="user", content=req.message))
+        to_save.append(MemoryMessage(role="assistant", content=reply))
+        await self._memory.append_messages(ctx, to_save)
+        await self._memory.summarize_if_needed(ctx)
 
     def _make_step(
         self,
@@ -191,7 +238,8 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
-            llm_messages = self._build_llm_messages(system_prompt, req.history, req.message)
+            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            llm_messages = self._build_llm_messages(system_prompt, merged_history, req.message, summary=summary)
             steps.append(
                 self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
             )
@@ -201,6 +249,7 @@ class ExecutionPipeline:
             llm_res = await gateway.invoke(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}")
             raw_reply = strip_thinking_tags(llm_res.content)
             reply = clean_voice_stream_seg(raw_reply) if ctx.channel == "voice" else raw_reply.strip()
+            await self._persist_turn(ctx, req, reply)
             steps.append(
                 self._make_step(
                     "llm_invoke",
@@ -318,7 +367,8 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
-            llm_messages = self._build_llm_messages(system_prompt, req.history, req.message)
+            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            llm_messages = self._build_llm_messages(system_prompt, merged_history, req.message, summary=summary)
             steps.append(
                 self._make_step("build_prompt", tools_by_id, "completed", (time.perf_counter() - t1) * 1000, {"channel": ctx.channel})
             )
@@ -412,6 +462,7 @@ class ExecutionPipeline:
                 )
             )
             full_reply = "".join(collected).strip()
+            await self._persist_turn(ctx, req, full_reply)
             total_ms = round((time.perf_counter() - started_at) * 1000, 2)
             self._trace_store.add(
                 TraceRecord(
