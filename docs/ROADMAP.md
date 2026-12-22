@@ -11,6 +11,7 @@
 - [x] **Slice 2** — Execution Pipeline (Sync/Stream/OpenAI-Compat), Prompts & Trace Cơ Bản
 - [x] **Slice 3** — Bộ Nhớ Ngắn Hạn (Redis Checkpointer + Summarizer) & Usage Analytics
 - [ ] **Slice 4** — Tool Layer Thống Nhất (Built-in + HTTP + Circuit Breaker + MCP Client)
+- [ ] **Slice 4.5** — Chuẩn Xác Thực Tool `PROXY` (HMAC Signature per Project + Pass-Through Token)
 - [ ] **Slice 5** — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
 - [ ] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1
 - [ ] **Slice 7** — Multi-Agent Graph, Virtual Team, Structured Handoff & HITL
@@ -67,6 +68,14 @@
   - Declarative HTTP (`PROXY` kèm `X-Tenant-Id`, `X-Staff-Id`, `x-session-id`, `x-tool-call-id` & `DIRECT`) + **403 Intent Classifier** + **Circuit Breaker** + **Rate Limit per tenant**.
   - **MCP Client Adapter** (stdio / SSE / Streamable HTTP) gắn vào `ToolRegistry`.
 - **Test nghiệm thu:** AST math chặn `__import__`; soi header `PROXY` ở mock server; test 2 kịch bản 403; API lỗi liên tục → Circuit Breaker mở; gọi được 1 MCP server mẫu qua `ToolRegistry`.
+
+### Slice 4.5 — Chuẩn Xác Thực Tool `PROXY` (HMAC Signature per Project + Pass-Through Token)
+
+- **Phạm vi:**
+  - Chuẩn ký **HMAC-SHA256** per `project_code` (đọc `signing_secret` từ env/secret manager, cấm lưu raw secret trong Redis metadata): tự đính `X-Timestamp` và `X-Signature` (`HMAC(secret, timestamp + method + path + tenant_id + body)`) cho mọi request `PROXY`.
+  - Hỗ trợ tùy chọn **Pass-Through User Token** theo từng request (chỉ giữ in-memory trong lượt chạy, cấm lưu Redis/log) → gắn `Authorization: Bearer <token>` khi gọi `PROXY`.
+  - Cung cấp tài liệu/helper mẫu để các service khách verify chữ ký + kiểm tra độ lệch `X-Timestamp` chống replay attack.
+- **Test nghiệm thu:** Verify chữ ký `HMAC-SHA256` khớp 100% ở mock server; timestamp quá hạn/sai chữ ký bị từ chối; pass-through token chỉ gắn ở `PROXY` (không rò sang `DIRECT`) và không bị ghi vào log/Redis.
 
 ### Slice 5 — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
 

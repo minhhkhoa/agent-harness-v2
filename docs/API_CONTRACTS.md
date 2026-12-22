@@ -45,9 +45,13 @@
 | `GET/POST/DELETE` | `/api/agent/plugins` | Liệt kê, cài/bật, gỡ plugin theo `(project_code, tenant_id)` |
 | `GET/DELETE` | `/api/agent/memory/{user_id}` | Xem hoặc xóa Long-term Memory của user trong phạm vi `(project_code, tenant_id)` |
 
-## 5. Header Chuẩn Khi Gọi HTTP Tool Mode `PROXY` (Slice 4)
+## 5. Header Chuẩn Khi Gọi HTTP Tool Mode `PROXY` (Slice 4 & 4.5)
 
 - `X-Tenant-Id`: tenant hiện tại
 - `X-Staff-Id`: staff_id (nếu có)
 - `x-session-id`: mã phiên hội thoại
 - `x-tool-call-id`: mã lần gọi tool (phục vụ truy vết & idempotency)
+- *(Slice 4.5 — xác thực chuẩn chống giả mạo)*:
+  - `X-Timestamp`: unix timestamp (giây) tại thời điểm ký request
+  - `X-Signature`: chữ ký `HMAC-SHA256(signing_secret_by_project, timestamp + method + path + tenant_id + body)` (cấm lưu `signing_secret` thô trong Redis metadata)
+  - `Authorization: Bearer <token>` *(tùy chọn)*: pass-through token người dùng theo từng request (chỉ giữ in-memory trong lượt chạy, không lưu Redis/log)
