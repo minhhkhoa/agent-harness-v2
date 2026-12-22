@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.exceptions import WatchError
 
 from app.core.config import Settings
 from app.core.context import ExecutionContext
@@ -16,17 +17,64 @@ from app.prompts import PromptBuilder
 from app.runtime import ExecutionPipeline
 
 
+class _FakePipeline:
+    def __init__(self, redis: "_FakeRedis") -> None:
+        self._redis = redis
+        self._watched: dict[str, int] = {}
+        self._commands: list[tuple[str, str]] = []
+
+    async def __aenter__(self) -> "_FakePipeline":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._watched.clear()
+        self._commands.clear()
+
+    async def watch(self, key: str) -> bool:
+        self._watched[key] = self._redis.versions.get(key, 0)
+        return True
+
+    async def unwatch(self) -> bool:
+        self._watched.clear()
+        return True
+
+    async def get(self, key: str) -> str | None:
+        return self._redis.data.get(key)
+
+    def multi(self) -> None:
+        self._commands.clear()
+
+    def set(self, key: str, value: str, ex: int | None = None) -> "_FakePipeline":
+        self._commands.append((key, value))
+        return self
+
+    async def execute(self) -> list[bool]:
+        for key, version in self._watched.items():
+            if self._redis.versions.get(key, 0) != version:
+                raise WatchError("watched key modified")
+        for key, value in self._commands:
+            self._redis.data[key] = value
+            self._redis.versions[key] = self._redis.versions.get(key, 0) + 1
+        return [True] * len(self._commands)
+
+
 class _FakeRedis:
-    #//- giả lập redis lưu dữ liệu bền vững giữa các lần tạo pipeline mới
+    #//- giả lập redis lưu dữ liệu bền vững giữa các lần tạo pipeline mới kèm watch/multi/exec
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
+        self.versions: dict[str, int] = {}
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
 
     async def set(self, key: str, value: str, ex: int | None = None) -> bool:
         self.data[key] = value
+        self.versions[key] = self.versions.get(key, 0) + 1
         return True
+
+    def pipeline(self, transaction: bool = True) -> _FakePipeline:
+        assert transaction is True
+        return _FakePipeline(self)
 
 
 class _FakeRegistry:
@@ -120,7 +168,6 @@ async def test_chat_remembers_context_across_pipeline_restart_and_isolates_tenan
         )
         assert r1.status_code == 200
 
-    #//- mô phỏng restart: tạo app và pipeline hoàn toàn mới trên cùng redis_store
     app2, llm2 = _mount_app(redis_store)
     async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as client:
         r2 = await client.post(
@@ -135,7 +182,6 @@ async def test_chat_remembers_context_across_pipeline_restart_and_isolates_tenan
             },
         )
         assert r2.status_code == 200
-        #//- gọi lại cùng tenant phải nạp lại lượt 1 vào prompt gửi llm
         roles_and_content = [(m["role"], m["content"]) for m in llm2.calls[-1][1:]]
         assert roles_and_content == [
             ("user", "Tên anh là Minh"),
@@ -143,7 +189,6 @@ async def test_chat_remembers_context_across_pipeline_restart_and_isolates_tenan
             ("user", "Tên anh là gì?"),
         ]
 
-        #//- cùng session_id nhưng khác tenant_id không được đọc chéo lịch sử của loc_01
         r3 = await client.post(
             "/api/agent/chat",
             headers=headers,

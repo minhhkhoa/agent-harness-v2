@@ -1,19 +1,63 @@
-#//- kiểm thử đơn vị cho BackgroundSummarizer: >60 tin, distributed lock, không mất tin mới và ghi usage
+#//- kiểm thử đơn vị cho BackgroundSummarizer: >60 tin, lock, timeout an toàn, chạm storage_cap và ghi usage
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from redis.exceptions import WatchError
 
 from app.core.context import ExecutionContext
 from app.llm.contract import LLMChunk, LLMResponse
 from app.memory import BackgroundSummarizer, MemoryMessage, RedisShortTermMemory
 
 
+class _FakePipeline:
+    #//- giả lập redis pipeline có optimistic locking watch/multi/exec
+    def __init__(self, redis: "_FakeLockRedis") -> None:
+        self._redis = redis
+        self._watched: dict[str, int] = {}
+        self._commands: list[tuple[str, str]] = []
+
+    async def __aenter__(self) -> "_FakePipeline":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._watched.clear()
+        self._commands.clear()
+
+    async def watch(self, key: str) -> bool:
+        self._watched[key] = self._redis.versions.get(key, 0)
+        return True
+
+    async def unwatch(self) -> bool:
+        self._watched.clear()
+        return True
+
+    async def get(self, key: str) -> str | None:
+        return self._redis.data.get(key)
+
+    def multi(self) -> None:
+        self._commands.clear()
+
+    def set(self, key: str, value: str, ex: int | None = None) -> "_FakePipeline":
+        self._commands.append((key, value))
+        return self
+
+    async def execute(self) -> list[bool]:
+        for key, version in self._watched.items():
+            if self._redis.versions.get(key, 0) != version:
+                raise WatchError("watched key modified")
+        for key, value in self._commands:
+            self._redis.data[key] = value
+            self._redis.versions[key] = self._redis.versions.get(key, 0) + 1
+        return [True] * len(self._commands)
+
+
 class _FakeLockRedis:
-    #//- giả lập redis hỗ trợ get, set(nx/ex) và eval lua giải phóng lock đúng chủ sở hữu
+    #//- giả lập redis hỗ trợ get, set(nx/ex), eval lua và pipeline watch/multi/exec
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
+        self.versions: dict[str, int] = {}
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
@@ -22,17 +66,23 @@ class _FakeLockRedis:
         if nx and key in self.data:
             return False
         self.data[key] = value
+        self.versions[key] = self.versions.get(key, 0) + 1
         return True
 
     async def eval(self, _script: str, numkeys: int, key: str, token: str) -> int:
         if numkeys == 1 and self.data.get(key) == token:
             del self.data[key]
+            self.versions[key] = self.versions.get(key, 0) + 1
             return 1
         return 0
 
+    def pipeline(self, transaction: bool = True) -> _FakePipeline:
+        assert transaction is True
+        return _FakePipeline(self)
+
 
 class _FakeSummaryLLM:
-    #//- mock llm cho summarizer có thể tạo độ trễ để test race condition và lock
+    #//- mock llm cho summarizer có thể tạo độ trễ để test race condition, lock và timeout
     def __init__(self, delay_seconds: float = 0.0, summary_text: str = "Bản tóm tắt ngắn gọn.") -> None:
         self.delay_seconds = delay_seconds
         self.summary_text = summary_text
@@ -138,7 +188,6 @@ async def test_summarizer_triggers_over_60_messages_and_records_usage() -> None:
             "feature": "memory:summarizer",
         }
     ]
-    #//- lock phải được giải phóng sạch sau khi chạy xong
     assert summarizer.lock_key(ctx) not in redis.data
 
 
@@ -167,27 +216,97 @@ async def test_distributed_lock_prevents_concurrent_duplicate_summaries() -> Non
 
 
 @pytest.mark.asyncio
-async def test_summarizer_preserves_new_messages_appended_during_llm_call() -> None:
-    #//- tin nhắn mới ghi thêm trong lúc llm đang tóm tắt không được bị ghi đè mất
+async def test_summarizer_preserves_new_messages_and_summary_when_hitting_storage_cap() -> None:
+    #//- chạm trần _storage_cap khi đang tóm tắt vẫn không lệch cutoff, không mất tin mới và giữ summary
     redis = _FakeLockRedis()
     memory = RedisShortTermMemory(redis, max_history_messages=10)  # type: ignore[arg-type]
-    llm = _FakeSummaryLLM(delay_seconds=0.05)
+    #//- storage_cap mặc định của max_history_messages=10 là 200
+    llm = _FakeSummaryLLM(delay_seconds=0.05, summary_text="Tóm tắt khi chạm cap.")
     summarizer = BackgroundSummarizer(
         memory=memory,
         redis_client=redis,  # type: ignore[arg-type]
         llm_gateway=llm,
         trigger_messages=10,
-        keep_recent_messages=4,
+        keep_recent_messages=5,
     )
-    ctx = _ctx(session="append_during_sum")
-    await memory.append_messages(ctx, [MemoryMessage(role="user", content=f"old-{i}") for i in range(12)])
+    ctx = _ctx(session="cap_sess")
+    initial = [MemoryMessage(role="user", content=f"init-{i}") for i in range(200)]
+    await memory.append_messages(ctx, initial)
 
+    #//- trong lúc summarizer đang chạy, append thêm 10 tin khiến 10 tin đầu bị đẩy khỏi storage_cap
     task = asyncio.create_task(summarizer.summarize_if_needed(ctx))
     await asyncio.sleep(0.01)
-    await memory.append_messages(ctx, [MemoryMessage(role="user", content="brand-new-msg")])
+    extra = [MemoryMessage(role="user", content=f"new-{i}") for i in range(10)]
+    await memory.append_messages(ctx, extra)
     updated = await task
 
     assert updated is True
     state = await memory.load_checkpoint(ctx)
-    assert state.summary == "Bản tóm tắt ngắn gọn."
-    assert any(m.content == "brand-new-msg" for m in state.messages)
+    assert state.summary == "Tóm tắt khi chạm cap."
+    contents = [m.content for m in state.messages]
+    #//- 5 tin cuối của init (195..199) + toàn bộ 10 tin mới (0..9) phải còn nguyên vẹn
+    assert contents == [f"init-{i}" for i in range(195, 200)] + [f"new-{i}" for i in range(10)]
+
+
+@pytest.mark.asyncio
+async def test_summarizer_enforces_llm_timeout_shorter_than_lock_ttl() -> None:
+    #//- chặn cấu hình timeout >= lock_ttl và tự hủy lệnh llm vượt timeout, giải phóng lock sạch
+    redis = _FakeLockRedis()
+    memory = RedisShortTermMemory(redis, max_history_messages=10)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError):
+        BackgroundSummarizer(
+            memory=memory,
+            redis_client=redis,  # type: ignore[arg-type]
+            llm_gateway=_FakeSummaryLLM(),
+            trigger_messages=10,
+            keep_recent_messages=4,
+            lock_ttl_seconds=10,
+            llm_timeout_seconds=10.0,
+        )
+
+    slow_llm = _FakeSummaryLLM(delay_seconds=0.3)
+    summarizer = BackgroundSummarizer(
+        memory=memory,
+        redis_client=redis,  # type: ignore[arg-type]
+        llm_gateway=slow_llm,
+        trigger_messages=10,
+        keep_recent_messages=4,
+        lock_ttl_seconds=5,
+        llm_timeout_seconds=0.05,
+    )
+    ctx = _ctx(session="timeout_sess")
+    await memory.append_messages(ctx, [MemoryMessage(role="user", content=f"t-{i}") for i in range(12)])
+
+    updated = await summarizer.summarize_if_needed(ctx)
+    assert updated is False
+    assert summarizer.lock_key(ctx) not in redis.data
+
+
+@pytest.mark.asyncio
+async def test_summarizer_trims_legacy_checkpoint_messages_without_id() -> None:
+    #//- checkpoint json cũ chưa có trường id vẫn bị lọc đúng các tin cũ sau khi tóm tắt
+    import json
+
+    redis = _FakeLockRedis()
+    memory = RedisShortTermMemory(redis, max_history_messages=6)  # type: ignore[arg-type]
+    llm = _FakeSummaryLLM(summary_text="Tóm tắt legacy.")
+    summarizer = BackgroundSummarizer(
+        memory=memory,
+        redis_client=redis,  # type: ignore[arg-type]
+        llm_gateway=llm,
+        trigger_messages=6,
+        keep_recent_messages=2,
+    )
+    ctx = _ctx(session="legacy_sum")
+    legacy_payload = {
+        "messages": [{"role": "user", "content": f"old-{i}"} for i in range(8)],
+        "summary": None,
+    }
+    redis.data[memory.checkpoint_key(ctx)] = json.dumps(legacy_payload)
+
+    updated = await summarizer.summarize_if_needed(ctx)
+    assert updated is True
+    state = await memory.load_checkpoint(ctx)
+    assert state.summary == "Tóm tắt legacy."
+    assert [m.content for m in state.messages] == ["old-6", "old-7"]

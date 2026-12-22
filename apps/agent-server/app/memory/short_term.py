@@ -1,9 +1,13 @@
-#//- redis checkpointer cô lập theo (project_code, tenant_id, session_id) kèm sliding window
+#//- redis checkpointer cô lập theo (project_code, tenant_id, session_id) kèm sliding window và cập nhật nguyên tử
+import re
+from collections.abc import Callable
 from typing import Protocol
 
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 
 from app.core.context import ExecutionContext
+from app.core.errors import AppError
 from app.memory.contract import (
     MemoryCheckpointState,
     MemoryMessage,
@@ -11,24 +15,30 @@ from app.memory.contract import (
     utc_now_iso,
 )
 
+#//- chặn dấu ':' và ký tự khoảng trắng bên trong segment để không phá cấu trúc key redis
+_INVALID_SEGMENT_RE = re.compile(r"[:\s]")
+_DEFAULT_WATCH_RETRIES = 5
+
 
 class _SummarizerHook(Protocol):
     #//- hook gọi tác vụ nền tóm tắt hội thoại khi cần
     def schedule(self, ctx: ExecutionContext) -> object: ...
 
 
-def _normalize_segment(value: str | None, field_name: str, fallback: str | None = None) -> str:
-    #//- chuẩn hóa từng đoạn keyspace và chặn giá trị rỗng để tránh rò rỉ dữ liệu
+def validate_keyspace_segment(value: str | None, field_name: str, fallback: str | None = None) -> str:
+    #//- chuẩn hóa segment keyspace và từ chối giá trị rỗng, chứa ':' hoặc khoảng trắng bất thường
     cleaned = (value or "").strip()
-    if cleaned:
-        return cleaned
-    if fallback is not None:
-        return fallback
-    raise ValueError(f"{field_name} must not be empty")
+    if not cleaned:
+        if fallback is not None:
+            return fallback
+        raise AppError(f"{field_name} must not be empty", status_code=400, code="bad_request")
+    if _INVALID_SEGMENT_RE.search(cleaned):
+        raise AppError(f"{field_name} must not contain ':' or whitespace", status_code=400, code="bad_request")
+    return cleaned
 
 
 class RedisShortTermMemory:
-    #//- triển khai MemoryProvider lưu checkpoint hội thoại ngắn hạn trên redis
+    #//- triển khai MemoryProvider lưu checkpoint hội thoại ngắn hạn trên redis với watch/multi/exec
     def __init__(
         self,
         redis_client: Redis,
@@ -36,15 +46,19 @@ class RedisShortTermMemory:
         max_history_messages: int = 60,
         ttl_seconds: int = 604800,
         summarizer: _SummarizerHook | None = None,
+        watch_max_retries: int = _DEFAULT_WATCH_RETRIES,
     ) -> None:
         if max_history_messages < 1:
             raise ValueError("max_history_messages must be >= 1")
         if ttl_seconds < 0:
             raise ValueError("ttl_seconds must be >= 0")
+        if watch_max_retries < 1:
+            raise ValueError("watch_max_retries must be >= 1")
         self._redis = redis_client
         self._prefix = key_prefix.strip(":")
         self._max_history_messages = max_history_messages
         self._ttl_seconds = ttl_seconds
+        self._watch_max_retries = watch_max_retries
         #//- giới hạn lưu trữ an toàn để vừa giữ tin cũ cho summarizer vừa tránh phình ram vô hạn
         self._storage_cap = max(max_history_messages * 4, 200)
         self._summarizer = summarizer
@@ -55,9 +69,9 @@ class RedisShortTermMemory:
 
     def checkpoint_key(self, ctx: ExecutionContext) -> str:
         #//- định dạng key chuẩn agent_brain:{project_code}:{tenant_id}:cp:{session_id}
-        project = _normalize_segment(ctx.project_code, "project_code")
-        tenant = _normalize_segment(ctx.tenant_id, "tenant_id", fallback="default")
-        session = _normalize_segment(ctx.session_id, "session_id")
+        project = validate_keyspace_segment(ctx.project_code, "project_code")
+        tenant = validate_keyspace_segment(ctx.tenant_id, "tenant_id", fallback="default")
+        session = validate_keyspace_segment(ctx.session_id, "session_id")
         return f"{self._prefix}:{project}:{tenant}:cp:{session}"
 
     async def load_checkpoint(self, ctx: ExecutionContext) -> MemoryCheckpointState:
@@ -93,25 +107,73 @@ class RedisShortTermMemory:
         else:
             await self._redis.set(key, serialized)
 
+    async def _update_checkpoint_atomic(
+        self,
+        ctx: ExecutionContext,
+        mutator: Callable[[MemoryCheckpointState], MemoryCheckpointState | None],
+    ) -> MemoryCheckpointState:
+        #//- cập nhật checkpoint bằng optimistic locking watch/multi/exec để chống ghi đè đồng thời
+        key = self.checkpoint_key(ctx)
+        for _ in range(self._watch_max_retries):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.get(key)
+                    current = MemoryCheckpointState.model_validate_json(raw) if raw else MemoryCheckpointState()
+                    updated = mutator(current)
+                    if updated is None:
+                        await pipe.unwatch()
+                        return current
+                    payload = updated.model_copy(update={"updated_at": utc_now_iso()})
+                    serialized = payload.model_dump_json()
+                    pipe.multi()
+                    if self._ttl_seconds > 0:
+                        pipe.set(key, serialized, ex=self._ttl_seconds)
+                    else:
+                        pipe.set(key, serialized)
+                    await pipe.execute()
+                    return payload
+                except WatchError:
+                    continue
+        raise RuntimeError(f"failed to update checkpoint atomically after {self._watch_max_retries} retries: {key}")
+
     async def append_messages(
         self,
         ctx: ExecutionContext,
         messages: list[MemoryMessage],
     ) -> MemoryCheckpointState:
-        #//- nối thêm tin nhắn mới vào checkpoint hiện có và cắt trần lưu trữ an toàn
-        state = await self.load_checkpoint(ctx)
+        #//- nối thêm tin nhắn mới một cách nguyên tử, giữ nguyên summary mới nhất và cắt trần an toàn
         if not messages:
-            return state
-        combined = [*state.messages, *messages]
-        if len(combined) > self._storage_cap:
-            combined = combined[-self._storage_cap :]
-        next_state = MemoryCheckpointState(
-            messages=combined,
-            summary=state.summary,
-            updated_at=utc_now_iso(),
-        )
-        await self.save_checkpoint(ctx, next_state)
-        return next_state
+            return await self.load_checkpoint(ctx)
+
+        def _mutate(state: MemoryCheckpointState) -> MemoryCheckpointState:
+            combined = [*state.messages, *messages]
+            if len(combined) > self._storage_cap:
+                combined = combined[-self._storage_cap :]
+            return MemoryCheckpointState(
+                messages=combined,
+                summary=state.summary,
+                updated_at=utc_now_iso(),
+            )
+
+        return await self._update_checkpoint_atomic(ctx, _mutate)
+
+    async def apply_summary(
+        self,
+        ctx: ExecutionContext,
+        summarized_ids: set[str],
+        new_summary: str,
+    ) -> MemoryCheckpointState:
+        #//- lọc bỏ đúng các tin nhắn đã tóm tắt theo id và lưu summary mới một cách nguyên tử
+        def _mutate(state: MemoryCheckpointState) -> MemoryCheckpointState:
+            remaining = [msg for msg in state.messages if msg.id not in summarized_ids]
+            return MemoryCheckpointState(
+                messages=remaining,
+                summary=new_summary,
+                updated_at=utc_now_iso(),
+            )
+
+        return await self._update_checkpoint_atomic(ctx, _mutate)
 
     async def summarize_if_needed(self, ctx: ExecutionContext) -> bool:
         #//- kích hoạt background auto summarizer nếu số tin nhắn vượt max_history_messages

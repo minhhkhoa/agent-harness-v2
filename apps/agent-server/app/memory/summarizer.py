@@ -9,7 +9,8 @@ from redis.asyncio import Redis
 from app.analytics.usage_store import UsageRecorder
 from app.core.context import ExecutionContext
 from app.llm.contract import LLMGateway
-from app.memory.contract import MemoryCheckpointState, MemoryMessage, utc_now_iso
+from app.memory.contract import MemoryCheckpointState, MemoryMessage
+from app.memory.short_term import validate_keyspace_segment
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +29,15 @@ _SUMMARIZER_SYSTEM_PROMPT = (
 
 
 class CheckpointStore(Protocol):
-    #//- giao diện tối thiểu của checkpointer để summarizer đọc/ghi không phụ thuộc vòng
+    #//- giao diện tối thiểu của checkpointer để summarizer đọc/ghi nguyên tử không phụ thuộc vòng
     async def load_checkpoint(self, ctx: ExecutionContext) -> MemoryCheckpointState: ...
 
-    async def save_checkpoint(self, ctx: ExecutionContext, state: MemoryCheckpointState) -> None: ...
+    async def apply_summary(
+        self,
+        ctx: ExecutionContext,
+        summarized_ids: set[str],
+        new_summary: str,
+    ) -> MemoryCheckpointState: ...
 
 
 class BackgroundSummarizer:
@@ -45,12 +51,25 @@ class BackgroundSummarizer:
         key_prefix: str = "agent_brain",
         trigger_messages: int = 60,
         keep_recent_messages: int = 20,
-        lock_ttl_seconds: int = 60,
+        lock_ttl_seconds: int = 90,
+        llm_timeout_seconds: float | None = None,
     ) -> None:
         if trigger_messages < 2:
             raise ValueError("trigger_messages must be >= 2")
         if keep_recent_messages < 1 or keep_recent_messages >= trigger_messages:
             raise ValueError("keep_recent_messages must be >= 1 and < trigger_messages")
+        if lock_ttl_seconds < 5:
+            raise ValueError("lock_ttl_seconds must be >= 5")
+
+        #//- đảm bảo timeout gọi llm luôn nhỏ hơn lock_ttl_seconds kèm khoảng đệm an toàn
+        resolved_timeout = (
+            float(llm_timeout_seconds)
+            if llm_timeout_seconds is not None
+            else (lock_ttl_seconds - 10.0 if lock_ttl_seconds > 15 else lock_ttl_seconds * 0.7)
+        )
+        if resolved_timeout <= 0 or resolved_timeout >= lock_ttl_seconds:
+            raise ValueError("llm_timeout_seconds must be > 0 and < lock_ttl_seconds")
+
         self._memory = memory
         self._redis = redis_client
         self._llm_gateway = llm_gateway
@@ -58,12 +77,16 @@ class BackgroundSummarizer:
         self._prefix = key_prefix.strip(":")
         self._trigger_messages = trigger_messages
         self._keep_recent_messages = keep_recent_messages
-        self._lock_ttl_seconds = max(5, lock_ttl_seconds)
+        self._lock_ttl_seconds = lock_ttl_seconds
+        self._llm_timeout_seconds = resolved_timeout
         self._tasks: set[asyncio.Task[bool]] = set()
 
     def lock_key(self, ctx: ExecutionContext) -> str:
         #//- khóa distributed lock cô lập theo đúng (project_code, tenant_id, session_id)
-        return f"{self._prefix}:{ctx.project_code.strip()}:{(ctx.tenant_id or 'default').strip()}:cp_lock:{ctx.session_id.strip()}"
+        project = validate_keyspace_segment(ctx.project_code, "project_code")
+        tenant = validate_keyspace_segment(ctx.tenant_id, "tenant_id", fallback="default")
+        session = validate_keyspace_segment(ctx.session_id, "session_id")
+        return f"{self._prefix}:{project}:{tenant}:cp_lock:{session}"
 
     def _build_messages(self, existing_summary: str | None, older_messages: list[MemoryMessage]) -> list[dict[str, str]]:
         #//- ghép summary cũ (nếu có) và đoạn hội thoại cần nén thành prompt cho llm
@@ -85,7 +108,7 @@ class BackgroundSummarizer:
             logger.exception("failed to release summarizer lock: %s", key)
 
     async def summarize_if_needed(self, ctx: ExecutionContext) -> bool:
-        #//- chạy tóm tắt đồng bộ nếu vượt ngưỡng và chiếm được lock; trả True nếu đã cập nhật summary
+        #//- chạy tóm tắt nếu vượt ngưỡng và chiếm được lock; lọc tin theo id để không lệch khi chạm storage cap
         if self._llm_gateway is None:
             return False
 
@@ -105,38 +128,52 @@ class BackgroundSummarizer:
                 return False
 
             older = state.messages[:cutoff]
+            summarized_ids = {msg.id for msg in older}
             prompt_messages = self._build_messages(state.summary, older)
-            llm_res = await self._llm_gateway.invoke(
-                prompt_messages,
-                tools=None,
-                context=ctx,
-                feature="memory:summarizer",
-            )
+            try:
+                llm_res = await asyncio.wait_for(
+                    self._llm_gateway.invoke(
+                        prompt_messages,
+                        tools=None,
+                        context=ctx,
+                        feature="memory:summarizer",
+                    ),
+                    timeout=self._llm_timeout_seconds,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "summarizer llm call timed out after %.1fs for project=%s tenant=%s session=%s",
+                    self._llm_timeout_seconds,
+                    ctx.project_code,
+                    ctx.tenant_id,
+                    ctx.session_id,
+                )
+                return False
+
             new_summary = llm_res.content.strip()
             if not new_summary:
                 return False
 
             if self._usage_recorder is not None:
-                await self._usage_recorder.record(
-                    ctx=ctx,
-                    model=llm_res.model,
-                    prompt_tokens=llm_res.prompt_tokens,
-                    completion_tokens=llm_res.completion_tokens,
-                    total_tokens=llm_res.total_tokens,
-                    feature="memory:summarizer",
-                )
+                try:
+                    await self._usage_recorder.record(
+                        ctx=ctx,
+                        model=llm_res.model,
+                        prompt_tokens=llm_res.prompt_tokens,
+                        completion_tokens=llm_res.completion_tokens,
+                        total_tokens=llm_res.total_tokens,
+                        feature="memory:summarizer",
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to record summarizer usage for project=%s tenant=%s session=%s",
+                        ctx.project_code,
+                        ctx.tenant_id,
+                        ctx.session_id,
+                    )
 
-            #//- đọc lại checkpoint mới nhất để giữ nguyên tin nhắn phát sinh trong lúc llm đang tóm tắt
-            latest_state = await self._memory.load_checkpoint(ctx)
-            remaining = latest_state.messages[cutoff:] if len(latest_state.messages) >= cutoff else list(latest_state.messages)
-            await self._memory.save_checkpoint(
-                ctx,
-                MemoryCheckpointState(
-                    messages=remaining,
-                    summary=new_summary,
-                    updated_at=utc_now_iso(),
-                ),
-            )
+            #//- cập nhật nguyên tử theo tập summarized_ids để giữ mọi tin nhắn chưa tóm tắt
+            await self._memory.apply_summary(ctx, summarized_ids, new_summary)
             return True
         finally:
             await self._release_lock(key, token)

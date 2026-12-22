@@ -9,7 +9,7 @@
 - [x] **Slice 0** — Khung Repo `agent-server`, Hạ Tầng Local & Health Check
 - [x] **Slice 1** — Core Context, Redis Registry, RBAC 3 Tầng & LLM Gateway
 - [x] **Slice 2** — Execution Pipeline (Sync/Stream/OpenAI-Compat), Prompts & Trace Cơ Bản
-- [ ] **Slice 3** — Bộ Nhớ Ngắn Hạn (Redis Checkpointer + Summarizer) & Usage Analytics
+- [x] **Slice 3** — Bộ Nhớ Ngắn Hạn (Redis Checkpointer + Summarizer) & Usage Analytics
 - [ ] **Slice 4** — Tool Layer Thống Nhất (Built-in + HTTP + Circuit Breaker + MCP Client)
 - [ ] **Slice 5** — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
 - [ ] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1

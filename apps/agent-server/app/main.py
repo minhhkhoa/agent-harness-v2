@@ -72,6 +72,8 @@ def _build_lifespan(app_settings: Settings):
                     usage_recorder=usage_store,
                     trigger_messages=app_settings.max_history_messages,
                     keep_recent_messages=keep_recent,
+                    lock_ttl_seconds=90,
+                    llm_timeout_seconds=60.0,
                 )
                 memory.set_summarizer(summarizer)
             app.state.redis = redis_client

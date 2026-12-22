@@ -11,18 +11,25 @@ from app.core.errors import AppError
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_INVALID_SEGMENT_RE = re.compile(r"[:\s]")
 
 
 def _normalize_project(project_code: str) -> str:
     cleaned = project_code.strip()
     if not cleaned:
-        raise ValueError("project_code must not be empty")
+        raise AppError("project_code must not be empty", status_code=400, code="bad_request")
+    if _INVALID_SEGMENT_RE.search(cleaned):
+        raise AppError("project_code must not contain ':' or whitespace", status_code=400, code="bad_request")
     return cleaned
 
 
 def _normalize_tenant(tenant_id: str | None) -> str:
     cleaned = (tenant_id or "").strip()
-    return cleaned or "default"
+    if not cleaned:
+        return "default"
+    if _INVALID_SEGMENT_RE.search(cleaned):
+        raise AppError("tenant_id must not contain ':' or whitespace", status_code=400, code="bad_request")
+    return cleaned
 
 
 def _utc_today() -> str:
@@ -102,9 +109,11 @@ class RedisUsageStore:
         feature: str = "default",
         date_str: str | None = None,
     ) -> None:
-        #//- cộng dồn token và llm_calls theo (project_code, tenant_id, date, model, feature)
+        #//- cộng dồn token và llm_calls nguyên tử trong 1 transaction redis
         project = _normalize_project(ctx.project_code)
         tenant = _normalize_tenant(ctx.tenant_id)
+        if tenant.lower() == "all":
+            raise AppError("tenant_id 'all' is reserved for usage queries", status_code=400, code="bad_request")
         day = _validate_filter_date(date_str, "date", _DATE_RE, "YYYY-MM-DD") or _utc_today()
 
         safe_prompt = max(0, int(prompt_tokens))
@@ -114,14 +123,16 @@ class RedisUsageStore:
         feature_key = (feature or "default").strip() or "default"
 
         day_hash_key = self._day_key(project, tenant, day)
-        await self._redis.sadd(self._tenants_key(project), tenant)
-        await self._redis.sadd(self._dates_key(project, tenant), day)
-        await self._redis.hincrby(day_hash_key, "prompt_tokens", safe_prompt)
-        await self._redis.hincrby(day_hash_key, "completion_tokens", safe_completion)
-        await self._redis.hincrby(day_hash_key, "total_tokens", safe_total)
-        await self._redis.hincrby(day_hash_key, "llm_calls", 1)
-        await self._redis.hincrby(day_hash_key, f"model:{model_key}", safe_total)
-        await self._redis.hincrby(day_hash_key, f"feature:{feature_key}", safe_total)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.sadd(self._tenants_key(project), tenant)
+            pipe.sadd(self._dates_key(project, tenant), day)
+            pipe.hincrby(day_hash_key, "prompt_tokens", safe_prompt)
+            pipe.hincrby(day_hash_key, "completion_tokens", safe_completion)
+            pipe.hincrby(day_hash_key, "total_tokens", safe_total)
+            pipe.hincrby(day_hash_key, "llm_calls", 1)
+            pipe.hincrby(day_hash_key, f"model:{model_key}", safe_total)
+            pipe.hincrby(day_hash_key, f"feature:{feature_key}", safe_total)
+            await pipe.execute()
 
     async def get_usage(
         self,

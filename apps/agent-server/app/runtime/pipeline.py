@@ -1,4 +1,5 @@
 #//- lõi thực thi duy nhất dùng chung cho sync chat, sse stream và openai-compatible api
+import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
@@ -33,6 +34,7 @@ from app.runtime.schemas import (
 
 #//- dấu câu kết thúc cụm để gom text trước khi làm sạch voice tts (tránh mất khoảng trắng từng token)
 _VOICE_BOUNDARY_CHARS = (".", "!", "?", ";", ":", "\n")
+logger = logging.getLogger(__name__)
 
 
 class _VoiceSentenceBuffer:
@@ -252,7 +254,16 @@ class ExecutionPipeline:
             llm_res = await gateway.invoke(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}")
             raw_reply = strip_thinking_tags(llm_res.content)
             reply = clean_voice_stream_seg(raw_reply) if ctx.channel == "voice" else raw_reply.strip()
-            await self._persist_turn(ctx, req, reply)
+            #//- không để lỗi ghi redis phụ làm hỏng kết quả chat đã hoàn tất
+            try:
+                await self._persist_turn(ctx, req, reply)
+            except Exception:
+                logger.exception(
+                    "failed to persist sync turn for project=%s tenant=%s session=%s",
+                    ctx.project_code,
+                    ctx.tenant_id,
+                    ctx.session_id,
+                )
             steps.append(
                 self._make_step(
                     "llm_invoke",
@@ -272,14 +283,22 @@ class ExecutionPipeline:
                 model_breakdown={llm_res.model: llm_res.total_tokens} if llm_res.model else {},
             )
             if self._usage_recorder is not None:
-                await self._usage_recorder.record(
-                    ctx=ctx,
-                    model=llm_res.model,
-                    prompt_tokens=llm_res.prompt_tokens,
-                    completion_tokens=llm_res.completion_tokens,
-                    total_tokens=llm_res.total_tokens,
-                    feature=f"agent:{agent.id}",
-                )
+                try:
+                    await self._usage_recorder.record(
+                        ctx=ctx,
+                        model=llm_res.model,
+                        prompt_tokens=llm_res.prompt_tokens,
+                        completion_tokens=llm_res.completion_tokens,
+                        total_tokens=llm_res.total_tokens,
+                        feature=f"agent:{agent.id}",
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to record sync usage for project=%s tenant=%s session=%s",
+                        ctx.project_code,
+                        ctx.tenant_id,
+                        ctx.session_id,
+                    )
             self._trace_store.add(
                 TraceRecord(
                     trace_id=ctx.trace_id,
@@ -481,7 +500,16 @@ class ExecutionPipeline:
                 )
             )
             full_reply = "".join(collected).strip()
-            await self._persist_turn(ctx, req, full_reply)
+            #//- không để lỗi ghi redis phụ làm biến lượt trả lời đã stream xong thành event error
+            try:
+                await self._persist_turn(ctx, req, full_reply)
+            except Exception:
+                logger.exception(
+                    "failed to persist stream turn for project=%s tenant=%s session=%s",
+                    ctx.project_code,
+                    ctx.tenant_id,
+                    ctx.session_id,
+                )
             total_ms = round((time.perf_counter() - started_at) * 1000, 2)
             usage = UsageSummaryDTO(
                 prompt_tokens=prompt_tokens,
@@ -491,14 +519,22 @@ class ExecutionPipeline:
                 model_breakdown={model: total_tokens} if model else {},
             )
             if self._usage_recorder is not None:
-                await self._usage_recorder.record(
-                    ctx=ctx,
-                    model=model,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=total_tokens,
-                    feature=f"agent:{agent.id}",
-                )
+                try:
+                    await self._usage_recorder.record(
+                        ctx=ctx,
+                        model=model,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        feature=f"agent:{agent.id}",
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to record stream usage for project=%s tenant=%s session=%s",
+                        ctx.project_code,
+                        ctx.tenant_id,
+                        ctx.session_id,
+                    )
             self._trace_store.add(
                 TraceRecord(
                     trace_id=ctx.trace_id,
