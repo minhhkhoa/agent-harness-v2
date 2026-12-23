@@ -23,12 +23,13 @@ Mục tiêu: giúp người dùng nắm **bức tranh nghiệp vụ, tư duy thi
 
 Mở đầu bằng **1 câu "Bức tranh chung"** tóm tắt cả Slice/module đang giải quyết bài toán gì.
 
-Với mỗi phần/module chính, dùng 4 mục sau làm xương sống:
+Với mỗi phần/module chính, dùng 5 mục sau làm xương sống:
 
 - **Use case:** bài toán thực tế phần này giải quyết là gì?
 - **Ý tưởng code:** hướng thiết kế tổng quan (1–2 câu súc tích, không kể lể cú pháp).
 - **Giải thích keyword:** giải thích ngắn gọn, dễ hiểu các thuật ngữ kỹ thuật xuất hiện trong phần đó.
 - **Ứng dụng cốt lõi trong code:** Trình bày giống "Giải thích keyword" nhưng đi sâu hơn vào chi tiết kỹ thuật, nêu rõ các file, class, hàm, key Redis/schema điển hình và cách chúng phối hợp với nhau trong repo. Cần chỉ rõ file đó nằm ở đâu tính từ đia chỉ gốc `agent-harness-v2\apps\agent-server\` thì cần nói (ví dụ: app\core\http_client.py`)
+- **Kết quả đạt được:** sau khi áp dụng giải pháp đó thì hệ thống đạt được lợi ích, đảm bảo hoặc thay đổi cụ thể gì (nêu ngắn gọn, bám sát hành vi thực tế).
 
 ## Mở rộng linh hoạt khi cần thiết
 
