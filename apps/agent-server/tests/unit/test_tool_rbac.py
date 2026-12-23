@@ -41,7 +41,6 @@ def _make_policy() -> RolePolicy:
     return RolePolicy(
         admin_roles=["admin", "owner"],
         internal_roles=["staff", "receptionist"],
-        role_agent_map={"manager": ["ops_agent"]},
     )
 
 

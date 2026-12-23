@@ -37,26 +37,22 @@ def test_tier3_allowed_agent_ids_overrides_lower_tiers() -> None:
     assert authorize_agent(ctx_empty, public_agent) is False
 
 
-def test_tier2_allowed_roles_on_agent_and_role_agent_map() -> None:
-    #//- kiểm tra allowed_roles trực tiếp trên agent (không phân biệt hoa/thường)
+def test_tier2_allowed_roles_on_agent() -> None:
+    #//- kiểm tra allowed_roles trực tiếp trên agent (không phân biệt hoa/thường và đè lên access_level)
     policy = RolePolicy(
         admin_roles=["owner"],
         internal_roles=["staff"],
-        role_agent_map={"cashier": ["ag_pos"]},
     )
     ag_restricted = _make_agent("ag_hr", access_level="PUBLIC", allowed_roles=["HR", "Owner"])
-    ag_pos = _make_agent("ag_pos", access_level="ADMIN")
-    ag_other = _make_agent("ag_other", access_level="INTERNAL")
+    ag_admin_allowed = _make_agent("ag_ops", access_level="ADMIN", allowed_roles=["cashier"])
 
     ctx_hr = ExecutionContext(project_code="demo", role_code="hr")
     ctx_guest = ExecutionContext(project_code="demo", role_code="guest")
+    ctx_cashier = ExecutionContext(project_code="demo", role_code="cashier")
     assert authorize_agent(ctx_hr, ag_restricted, policy) is True
     assert authorize_agent(ctx_guest, ag_restricted, policy) is False
-
-    #//- role_agent_map chỉ mở đúng agent được ánh xạ cho role đó
-    ctx_cashier = ExecutionContext(project_code="demo", role_code="cashier")
-    assert authorize_agent(ctx_cashier, ag_pos, policy) is True
-    assert authorize_agent(ctx_cashier, ag_other, policy) is False
+    assert authorize_agent(ctx_cashier, ag_admin_allowed, policy) is True
+    assert authorize_agent(ctx_guest, ag_admin_allowed, policy) is False
 
 
 def test_tier1_access_level_and_is_staff_fallback() -> None:

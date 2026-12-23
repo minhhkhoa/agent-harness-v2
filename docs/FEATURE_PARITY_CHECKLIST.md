@@ -15,7 +15,7 @@
 - [x] `GET /api/agent/ecosystem`
 - [x] `GET /sync/status?full=true`, `GET /agent/{id}`, `GET /tool/{id}`
 - [x] CRUD riêng (`GET` / `PUT` / `DELETE`) cho `role_policy` và `guardrails_policy`
-- [x] RBAC 3 tầng ưu tiên (`allowed_agent_ids` → `allowed_roles` / `role_agent_map` → `access_level` + `role_policy` fallback `is_staff`)
+- [x] RBAC 3 tầng ưu tiên (`allowed_agent_ids` → `allowed_roles` → `access_level` + `role_policy` fallback `is_staff`)
 
 ## 2. LLM Gateway & Tool Call Recovery (Slice 1)
 

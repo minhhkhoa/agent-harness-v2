@@ -57,7 +57,6 @@ class RolePolicy(BaseModel):
     #//- chính sách phân quyền rbac cấp project dùng cho cả 3 tầng
     admin_roles: list[str] = Field(default_factory=list)
     internal_roles: list[str] = Field(default_factory=list)
-    role_agent_map: dict[str, list[str]] = Field(default_factory=dict)
     #//- ánh xạ tùy chọn role nghiệp vụ -> danh sách mức quyền tool (read/write/destructive)
     role_tool_access: dict[str, list[ToolAccessLevel]] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)

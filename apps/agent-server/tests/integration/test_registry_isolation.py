@@ -187,7 +187,6 @@ async def test_role_and_guardrails_policy_crud(isolated_env) -> None:
             json={
                 "admin_roles": ["owner"],
                 "internal_roles": ["staff"],
-                "role_agent_map": {"staff": ["ag_shared"]},
             },
         )
         assert put_role.status_code == 200

@@ -418,7 +418,6 @@ def _build_commerce_payloads() -> list[SyncPayload]:
     role_policy = RolePolicy(
         admin_roles=["admin", "owner", "super_admin"],
         internal_roles=["staff", "support", "warehouse", "manager"],
-        role_agent_map={},
         role_tool_access={
             "guest": ["read"],
             "customer": ["read"],

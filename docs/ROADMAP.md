@@ -35,7 +35,7 @@
   - `ExecutionContext` bất biến + `verify_client_api_key` + `BaseToolHttpClient` lifecycle (dùng chung connection pool, đóng sạch khi shutdown).
   - Redis Registry + `POST /api/agent/sync` (`agent`, `tool`, `agents`, `tools`, `delete_*`, `rag_datasets`, `role_policy`, `guardrails_policy`) + `GET /api/agent/ecosystem`.
   - API quản trị lẻ trong registry: `GET /sync/status?full=true`, `GET /agent/{id}`, `GET /tool/{id}`, và **CRUD riêng** (`GET`/`PUT`/`DELETE`) cho `role_policy` & `guardrails_policy`.
-  - RBAC 3 tầng (`authz/`): `allowed_agent_ids` → `allowed_roles` / `role_agent_map` → `access_level` + `role_policy` (fallback `is_staff`).
+  - RBAC 3 tầng (`authz/`): `allowed_agent_ids` → `allowed_roles` → `access_level` + `role_policy` (fallback `is_staff`).
   - `LLMGateway`: 3-tier fallback + `text_tool_call_recovery` (hỗ trợ JSON/Python/XML, kèm `_is_tool_allowed_for_project`) + patch tương thích OpenAI nếu cần.
 - **Test nghiệm thu:**
   - Cô lập tenant: `default` không thấy `loc_01`; `loc_01` thấy `default + loc_01`, không thấy `loc_02`.

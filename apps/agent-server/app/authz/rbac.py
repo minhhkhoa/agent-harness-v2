@@ -36,15 +36,10 @@ def authorize_agent(
         allowed_ids = {aid.strip() for aid in ctx.allowed_agent_ids if aid and aid.strip()}
         return agent.id in allowed_ids
 
-    #//- tầng 2: allowed_roles gắn trực tiếp trên metadata agent hoặc role_agent_map trong role_policy
+    #//- tầng 2: allowed_roles gắn trực tiếp trên metadata agent (một nguồn chân lý duy nhất)
     agent_allowed_roles = _normalize_roles(agent.allowed_roles)
     if agent_allowed_roles:
         return bool(role_code and role_code in agent_allowed_roles)
-
-    if role_policy is not None and role_code:
-        for policy_role, mapped_agent_ids in role_policy.role_agent_map.items():
-            if policy_role.strip().lower() == role_code:
-                return agent.id in {aid.strip() for aid in mapped_agent_ids if aid and aid.strip()}
 
     #//- tầng 1: access_level đối chiếu admin_roles / internal_roles (fallback is_staff)
     level = agent.access_level

@@ -102,6 +102,6 @@ apps/agent-server/
 ## 4. Ranh Giới Phân Tầng RBAC (3 Tầng Ưu Tiên)
 
 1. **Tầng 3 (cao nhất):** `allowed_agent_ids` gửi tường minh trong request runtime.
-2. **Tầng 2:** `allowed_roles` gắn trực tiếp trên metadata Agent, hoặc `role_agent_map` trong `role_policy`.
+2. **Tầng 2:** `allowed_roles` gắn trực tiếp trên metadata Agent (một nguồn chân lý duy nhất).
 3. **Tầng 1:** `access_level` (`PUBLIC` < `INTERNAL` < `ADMIN`) đối chiếu với `admin_roles` / `internal_roles` (fallback `is_staff`).
 4. **Mở rộng v2:** áp dụng thêm RBAC ở cấp **Tool / Plugin / MCP** theo `access_level` (`read` / `write` / `destructive`).
