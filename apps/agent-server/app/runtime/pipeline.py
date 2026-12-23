@@ -10,6 +10,7 @@ from app.core.context import ExecutionContext
 from app.core.errors import ConfigError, ForbiddenError, NotFoundError
 from app.core.registry import RedisRegistry
 from app.core.schemas import AgentMetadata, EcosystemResponse, ToolMetadata
+from app.feedback.schemas import TraceSnapshotStore, build_trace_snapshot
 from app.llm.contract import LLMGateway
 from app.memory.contract import MemoryMessage, MemoryProvider
 from app.observability.thinking_redactor import (
@@ -82,6 +83,7 @@ class ExecutionPipeline:
         memory_provider: MemoryProvider | None = None,
         usage_recorder: UsageRecorder | None = None,
         tool_filter: DynamicToolFilter | None = None,
+        trace_snapshot_store: TraceSnapshotStore | None = None,
     ) -> None:
         self._registry = registry
         self._llm_gateway = llm_gateway
@@ -90,6 +92,7 @@ class ExecutionPipeline:
         self._memory = memory_provider
         self._usage_recorder = usage_recorder
         self._tool_filter = tool_filter or DynamicToolFilter()
+        self._trace_snapshot_store = trace_snapshot_store
 
     def build_context(self, req: ChatRequest) -> ExecutionContext:
         #//- dựng ExecutionContext bất biến từ request đầu vào
@@ -373,6 +376,27 @@ class ExecutionPipeline:
             },
         )
 
+    async def _record_trace(
+        self,
+        record: TraceRecord,
+        *,
+        full_reply: str | None = None,
+    ) -> None:
+        #//- ghi trace in-memory cho /logs và lưu snapshot redis phục vụ gắn kết feedback (lỗi redis phụ không làm hỏng lượt chạy)
+        self._trace_store.add(record)
+        if self._trace_snapshot_store is None:
+            return
+        try:
+            snapshot = build_trace_snapshot(record, full_reply=full_reply)
+            await self._trace_snapshot_store.save_trace_snapshot(snapshot)
+        except Exception:
+            logger.exception(
+                "failed to save trace snapshot for project=%s tenant=%s trace=%s",
+                record.project_code,
+                record.tenant_id,
+                record.trace_id,
+            )
+
     def _make_step(
         self,
         step_name: str,
@@ -492,7 +516,7 @@ class ExecutionPipeline:
                         ctx.tenant_id,
                         ctx.session_id,
                     )
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -511,7 +535,8 @@ class ExecutionPipeline:
                     total_tokens=llm_res.total_tokens,
                     latency_ms=total_ms,
                     steps=steps,
-                )
+                ),
+                full_reply=reply,
             )
             return ChatResponse(
                 reply=reply,
@@ -526,7 +551,7 @@ class ExecutionPipeline:
                 steps=steps,
             )
         except ForbiddenError as exc:
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -546,7 +571,7 @@ class ExecutionPipeline:
             )
             raise
         except Exception as exc:
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -607,7 +632,7 @@ class ExecutionPipeline:
 
             gateway = self._require_llm_gateway()
         except ForbiddenError as exc:
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -627,7 +652,7 @@ class ExecutionPipeline:
             )
             raise
         except Exception as exc:
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -752,7 +777,7 @@ class ExecutionPipeline:
                         ctx.tenant_id,
                         ctx.session_id,
                     )
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,
@@ -771,7 +796,8 @@ class ExecutionPipeline:
                     total_tokens=total_tokens,
                     latency_ms=total_ms,
                     steps=steps,
-                )
+                ),
+                full_reply=full_reply,
             )
             yield StreamEvent(
                 event="done",
@@ -790,7 +816,7 @@ class ExecutionPipeline:
             steps.append(
                 self._make_step("llm_stream", tools_by_id, "error", (time.perf_counter() - t2) * 1000, {"error": str(exc)})
             )
-            self._trace_store.add(
+            await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
                     session_id=ctx.session_id,

@@ -39,6 +39,18 @@ class Settings(BaseSettings):
         description="ttl của checkpoint trên redis (giây); 0 là không hết hạn",
     )
 
+    #//- cấu hình ttl trace snapshot và feedback (slice 6)
+    trace_snapshot_ttl_seconds: int = Field(
+        default=604800,
+        ge=0,
+        description="ttl của trace snapshot trên redis (giây); 0 là không hết hạn",
+    )
+    feedback_ttl_seconds: int = Field(
+        default=2592000,
+        ge=0,
+        description="ttl của feedback trên redis (giây); 0 là không hết hạn",
+    )
+
     #//- cấu hình built-in tools & tối ưu ảnh vision (slice 4a)
     tavily_api_key: str | None = Field(
         default=None,
