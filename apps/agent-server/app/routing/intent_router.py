@@ -219,9 +219,14 @@ class IntentRouter:
     def __init__(self, default_rules: LocaleRules | None = None) -> None:
         self._default_rules = default_rules or get_default_locale_rules()
         self._rules_cache: dict[str, _CompiledRuleSet] = {}
+        #//- biên dịch sẵn bộ regex mặc định lúc khởi tạo để tránh cold-start latency ở lượt route đầu tiên
+        self._default_rules_key = self._default_rules.model_dump_json()
+        self._rules_cache[self._default_rules_key] = _compile_rule_set(self._default_rules)
 
     def _get_compiled(self, rules: LocaleRules) -> _CompiledRuleSet:
         #//- tái dùng bộ regex đã compile theo nội dung json của LocaleRules
+        if rules is self._default_rules:
+            return self._rules_cache[self._default_rules_key]
         cache_key = rules.model_dump_json()
         compiled = self._rules_cache.get(cache_key)
         if compiled is None:

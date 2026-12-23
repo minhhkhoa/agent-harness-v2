@@ -76,10 +76,10 @@
 
 ## 7. Feedback Loop & Evals (Slice 6)
 
-- [ ] `save_trace_snapshot` lưu snapshot lượt chạy trên Redis
-- [ ] `POST /api/agent/feedback` & `GET /api/agent/feedback` (CSAT, filter `rating`, `has_correction`, pagination)
-- [ ] `GET /api/agent/feedback/export` (`json` / `jsonl`)
-- [ ] _(Mới v2)_ `evals/` CLI runner (Routing, Tool Precision/Recall, LLM-as-a-Judge)
+- [x] `save_trace_snapshot` lưu snapshot lượt chạy trên Redis
+- [x] `POST /api/agent/feedback` & `GET /api/agent/feedback` (CSAT, filter `rating`, `has_correction`, pagination)
+- [x] `GET /api/agent/feedback/export` (`json` / `jsonl`)
+- [x] _(Mới v2)_ `evals/` CLI runner (Routing, Tool Precision/Recall, LLM-as-a-Judge)
 
 ## 8. Multi-Agent, Handoff & HITL (Slice 7)
 

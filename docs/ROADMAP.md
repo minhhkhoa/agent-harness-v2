@@ -13,7 +13,7 @@
 - [x] **Slice 4** — Tool Layer Thống Nhất (Built-in + HTTP + Circuit Breaker + MCP Client)
 - [x] **Slice 4.5** — Chuẩn Xác Thực Tool `PROXY` (HMAC Signature per Project + Pass-Through Token)
 - [x] **Slice 5** — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
-- [ ] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1
+- [x] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1
 - [ ] **Slice 7** — Multi-Agent Graph, Virtual Team, Structured Handoff & HITL
 - [ ] **Slice 8** — Kết Nối `knowledge-server` / RAGFlow & Tool `search_rag`
 - [ ] **Slice 9** — Guardrails Pipeline Hoàn Chỉnh (4 Tầng) & Audit Log
