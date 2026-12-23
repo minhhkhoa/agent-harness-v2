@@ -12,6 +12,7 @@ from redis.asyncio import Redis
 
 from app.analytics.usage_store import RedisUsageStore
 from app.api.chat import router as chat_router
+from app.api.feedback import router as feedback_router
 from app.api.health import router as health_router
 from app.api.logs import router as logs_router
 from app.api.openai_compat import router as openai_compat_router
@@ -22,6 +23,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
+from app.feedback import RedisFeedbackStore, RedisTraceSnapshotStore
 from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
 from app.memory.short_term import RedisShortTermMemory
 from app.memory.summarizer import BackgroundSummarizer
@@ -65,6 +67,15 @@ def _build_lifespan(app_settings: Settings):
             redis_client = Redis.from_url(app_settings.redis_url.strip(), decode_responses=True)
             registry = RedisRegistry(redis_client)
             usage_store = RedisUsageStore(redis_client=redis_client)
+            trace_snapshot_store = RedisTraceSnapshotStore(
+                redis_client=redis_client,
+                ttl_seconds=app_settings.trace_snapshot_ttl_seconds,
+            )
+            feedback_store = RedisFeedbackStore(
+                redis_client=redis_client,
+                snapshot_store=trace_snapshot_store,
+                ttl_seconds=app_settings.feedback_ttl_seconds,
+            )
             memory = RedisShortTermMemory(
                 redis_client=redis_client,
                 max_history_messages=app_settings.max_history_messages,
@@ -89,6 +100,8 @@ def _build_lifespan(app_settings: Settings):
             app.state.summarizer = summarizer
             app.state.history_checker = memory
             app.state.usage_store = usage_store
+            app.state.trace_snapshot_store = trace_snapshot_store
+            app.state.feedback_store = feedback_store
             app.state.pipeline = ExecutionPipeline(
                 registry=registry,
                 llm_gateway=llm_gateway,
@@ -96,6 +109,7 @@ def _build_lifespan(app_settings: Settings):
                 trace_store=trace_store,
                 memory_provider=memory,
                 usage_recorder=usage_store,
+                trace_snapshot_store=trace_snapshot_store,
             )
         else:
             app.state.redis = None
@@ -104,6 +118,8 @@ def _build_lifespan(app_settings: Settings):
             app.state.summarizer = None
             app.state.history_checker = None
             app.state.usage_store = None
+            app.state.trace_snapshot_store = None
+            app.state.feedback_store = None
             app.state.pipeline = None
 
         try:
@@ -145,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(registry_router)
     app.include_router(chat_router)
+    app.include_router(feedback_router)
     app.include_router(usage_router)
     app.include_router(openai_compat_router)
     app.mount(
