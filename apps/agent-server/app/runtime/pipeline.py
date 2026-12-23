@@ -24,6 +24,7 @@ from app.observability.trace import (
     format_step_info,
 )
 from app.prompts.builder import PromptBuilder
+from app.routing.tool_filter import DynamicToolFilter
 from app.runtime.schemas import (
     ChatMessage,
     ChatRequest,
@@ -31,6 +32,7 @@ from app.runtime.schemas import (
     StreamEvent,
     UsageSummaryDTO,
 )
+from app.tools.contract import ToolContract
 
 #//- dấu câu kết thúc cụm để gom text trước khi làm sạch voice tts (tránh mất khoảng trắng từng token)
 _VOICE_BOUNDARY_CHARS = (".", "!", "?", ";", ":", "\n")
@@ -78,6 +80,7 @@ class ExecutionPipeline:
         trace_store: InMemoryTraceStore | None = None,
         memory_provider: MemoryProvider | None = None,
         usage_recorder: UsageRecorder | None = None,
+        tool_filter: DynamicToolFilter | None = None,
     ) -> None:
         self._registry = registry
         self._llm_gateway = llm_gateway
@@ -85,6 +88,7 @@ class ExecutionPipeline:
         self._trace_store = trace_store or InMemoryTraceStore()
         self._memory = memory_provider
         self._usage_recorder = usage_recorder
+        self._tool_filter = tool_filter or DynamicToolFilter()
 
     def build_context(self, req: ChatRequest) -> ExecutionContext:
         #//- dựng ExecutionContext bất biến từ request đầu vào
@@ -290,6 +294,45 @@ class ExecutionPipeline:
             bool(triggered),
         )
 
+    def _route_and_filter_tools(
+        self,
+        ctx: ExecutionContext,
+        agent: AgentMetadata,
+        ecosystem: EcosystemResponse,
+        tools_by_id: dict[str, ToolMetadata],
+        query: str,
+    ) -> TraceStep:
+        #//- lọc rbac tầng tool và phân loại intent động trên chính tập tool gắn cho agent
+        t0 = time.perf_counter()
+        agent_contracts = [
+            ToolContract.from_metadata(tools_by_id[tid], project_code=ctx.project_code)
+            for tid in agent.tool_ids
+            if tid in tools_by_id
+        ]
+        decision, filter_result = self._tool_filter.filter(
+            query,
+            ctx=ctx,
+            tools=agent_contracts,
+            role_policy=ecosystem.role_policy,
+        )
+        return self._make_step(
+            "intent_routing",
+            tools_by_id,
+            "completed",
+            (time.perf_counter() - t0) * 1000,
+            {
+                "intent": decision.intent,
+                "confidence": decision.confidence,
+                "routing_role": decision.routing_role,
+                "matched_layer": decision.matched_layer,
+                "selected_tools": filter_result.selected_tools,
+                "allowed_tools": filter_result.allowed_tools,
+                "denied_tools": filter_result.denied_tools,
+                "reason": filter_result.reason,
+                "router_latency_ms": decision.latency_ms,
+            },
+        )
+
     def _make_step(
         self,
         step_name: str,
@@ -323,11 +366,12 @@ class ExecutionPipeline:
 
         try:
             t0 = time.perf_counter()
-            agent, _eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
+            agent, eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
             agent_id = agent.id
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
+            steps.append(self._route_and_filter_tools(ctx, agent, eco, tools_by_id, req.message))
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
@@ -499,11 +543,12 @@ class ExecutionPipeline:
         #//- ghi trace ngay cả khi lỗi sớm trước lúc phát event meta (403/404/config error)
         try:
             t0 = time.perf_counter()
-            agent, _eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
+            agent, eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
             agent_id = agent.id
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
+            steps.append(self._route_and_filter_tools(ctx, agent, eco, tools_by_id, req.message))
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)

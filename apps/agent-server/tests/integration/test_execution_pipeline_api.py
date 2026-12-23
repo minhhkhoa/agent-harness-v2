@@ -183,7 +183,13 @@ async def test_chat_sync_filters_thinking_and_records_trace() -> None:
     assert "<think>" not in body["reply"]
     assert body["agent_id"] == "public_bot"
     assert body["usage"]["total_tokens"] == 16
-    assert len(body["steps"]) == 3
+    assert len(body["steps"]) == 4
+    assert [step["name"] for step in body["steps"]] == [
+        "resolve_agent",
+        "intent_routing",
+        "build_prompt",
+        "llm_invoke",
+    ]
     assert fake_llm.last_messages[0]["role"] == "system"
     assert "<agent_instructions>" in fake_llm.last_messages[0]["content"]
 

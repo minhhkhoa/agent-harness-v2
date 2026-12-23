@@ -67,12 +67,12 @@
 
 ## 6. Intent Routing & Dynamic Tool Filtering (Slice 5)
 
-- [ ] Router 3 tầng không tốn LLM: Regex + BM25 + Vocab Extractor động từ Redis
-- [ ] Đủ 7 intent: `CHITCHAT`, `MATH`, `DATE`, `KNOWLEDGE`, `ACTION`, `IMAGE_ANALYSIS`, `COMPLEX`
-- [ ] `resolve_tool_routing_role`
-- [ ] Xử lý đa ngôn ngữ (bao gồm tiếng Việt, tiếng Anh và mở rộng qua locale/metadata): chuẩn hóa dấu khi cần (`strip_accents`), `extract_active_clauses` (mệnh đề phủ định), `detect_generic_entity`
-- [ ] Dialogue state: `_has_pending_confirmation`, `_check_dialogue_state_continuation`, `_check_inquiry_dominance`
-- [ ] _(Mới v2)_ RBAC lọc thêm ở tầng Tool (`read` / `write` / `destructive`)
+- [x] Router 3 tầng không tốn LLM: Regex + BM25 + Vocab Extractor động từ Redis
+- [x] Đủ 7 intent: `CHITCHAT`, `MATH`, `DATE`, `KNOWLEDGE`, `ACTION`, `IMAGE_ANALYSIS`, `COMPLEX`
+- [x] `resolve_tool_routing_role`
+- [x] Xử lý đa ngôn ngữ (bao gồm tiếng Việt, tiếng Anh và mở rộng qua locale/metadata): chuẩn hóa dấu khi cần (`strip_accents`), `extract_active_clauses` (mệnh đề phủ định), `detect_generic_entity`
+- [x] Dialogue state: `_has_pending_confirmation`, `_check_dialogue_state_continuation`, `_check_inquiry_dominance`
+- [x] _(Mới v2)_ RBAC lọc thêm ở tầng Tool (`read` / `write` / `destructive`)
 
 ## 7. Feedback Loop & Evals (Slice 6)
 
