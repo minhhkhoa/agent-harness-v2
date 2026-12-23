@@ -32,6 +32,7 @@ from app.runtime.schemas import (
     StreamEvent,
     UsageSummaryDTO,
 )
+from app.tools.builtin.executor import get_builtin_tool_contracts
 from app.tools.contract import ToolContract
 
 #//- dấu câu kết thúc cụm để gom text trước khi làm sạch voice tts (tránh mất khoảng trắng từng token)
@@ -304,16 +305,51 @@ class ExecutionPipeline:
     ) -> TraceStep:
         #//- lọc rbac tầng tool và phân loại intent động trên chính tập tool gắn cho agent
         t0 = time.perf_counter()
-        agent_contracts = [
-            ToolContract.from_metadata(tools_by_id[tid], project_code=ctx.project_code)
-            for tid in agent.tool_ids
-            if tid in tools_by_id
-        ]
+        #//- nạp mặc định 6 built-in tools trước, sau đó phủ tool của agent trên redis (trùng tên thì redis thắng)
+        merged_by_name: dict[str, ToolContract] = {
+            contract.name: contract for contract in get_builtin_tool_contracts()
+        }
+        for tid in agent.tool_ids:
+            if tid in tools_by_id:
+                contract = ToolContract.from_metadata(tools_by_id[tid], project_code=ctx.project_code)
+                merged_by_name[contract.name] = contract
+        agent_contracts = list(merged_by_name.values())
         decision, filter_result = self._tool_filter.filter(
             query,
             ctx=ctx,
             tools=agent_contracts,
             role_policy=ecosystem.role_policy,
+        )
+        #//- xuất top điểm bm25 để hiển thị minh bạch trên trace và console sse
+        tool_scores_payload = [
+            {
+                "tool_name": item.tool_name,
+                "score": round(item.score, 4),
+                "matched_terms": item.matched_terms,
+            }
+            for item in decision.tool_scores
+        ]
+        #//- ghi log cấu trúc định tuyến intent và lọc tool để dễ theo dõi trên console sse
+        logger.info(
+            "[intent_routing] trace=%s project=%s tenant=%s agent=%s role=%s(%s) "
+            "intent=%s conf=%.2f layer=%s router_reason=%s filter_reason=%s latency=%.3fms "
+            "selected=%s denied=%s clauses=%s entities=%s",
+            ctx.trace_id,
+            ctx.project_code,
+            ctx.tenant_id,
+            agent.id,
+            ctx.role_code or "-",
+            decision.routing_role,
+            decision.intent,
+            decision.confidence,
+            decision.matched_layer,
+            decision.reason,
+            filter_result.reason,
+            decision.latency_ms,
+            filter_result.selected_tools,
+            filter_result.denied_tools,
+            decision.active_clauses,
+            decision.detected_entities,
         )
         return self._make_step(
             "intent_routing",
@@ -325,6 +361,10 @@ class ExecutionPipeline:
                 "confidence": decision.confidence,
                 "routing_role": decision.routing_role,
                 "matched_layer": decision.matched_layer,
+                "router_reason": decision.reason,
+                "active_clauses": decision.active_clauses,
+                "detected_entities": decision.detected_entities,
+                "tool_scores": tool_scores_payload,
                 "selected_tools": filter_result.selected_tools,
                 "allowed_tools": filter_result.allowed_tools,
                 "denied_tools": filter_result.denied_tools,

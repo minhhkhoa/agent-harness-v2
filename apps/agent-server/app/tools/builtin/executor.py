@@ -94,7 +94,7 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
         ),
         ToolContract(
             name="analyze_image",
-            description="Tiền xử lý ảnh an toàn (chống SSRF, kiểm tra MIME, nén sang data URI và tạo placeholder lịch sử).",
+            description="Tiền xử lý ảnh an toàn (chống SSRF, xác thực định dạng MIME, nén sang data URI và tạo placeholder lịch sử).",
             input_schema={
                 "type": "object",
                 "properties": {

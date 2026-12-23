@@ -358,3 +358,35 @@ async def test_openai_models_and_chat_completions_sync_stream_and_dedup() -> Non
         assert "data: [DONE]" in stream_resp.text
         assert "suy luận bí mật" not in stream_resp.text
         assert "chat.completion.chunk" in stream_resp.text
+
+
+@pytest.mark.asyncio
+async def test_pipeline_inherits_builtin_tools_without_redis_registration() -> None:
+    #//- agent không khai báo builtin tool trong redis vẫn phải tự thừa hưởng 6 tool mặc định khi định tuyến
+    app, _fake_llm, _trace_store = _build_test_app()
+    headers = {"Authorization": "Bearer secret-test-key"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/agent/chat",
+            headers=headers,
+            json={
+                "project_code": "demo",
+                "tenant_id": "default",
+                "agent_id": "public_bot",
+                "message": "Tính giúp mình 1500 * 2 + 500",
+            },
+        )
+
+    assert resp.status_code == 200
+    steps = {step["name"]: step for step in resp.json()["steps"]}
+    routing_meta = steps["intent_routing"]["metadata"]
+    assert routing_meta["intent"] == "MATH"
+    assert "calculate_math" in routing_meta["selected_tools"]
+    assert {
+        "calculate_math",
+        "get_current_time",
+        "calculate_relative_date",
+        "search_web",
+        "fetch_web_page",
+        "analyze_image",
+    }.issubset(set(routing_meta["allowed_tools"]))

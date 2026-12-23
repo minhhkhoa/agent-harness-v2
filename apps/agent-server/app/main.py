@@ -3,8 +3,11 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 
 from app.analytics.usage_store import RedisUsageStore
@@ -144,6 +147,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chat_router)
     app.include_router(usage_router)
     app.include_router(openai_compat_router)
+    app.mount(
+        "/playground/static",
+        StaticFiles(directory=Path(__file__).resolve().parent / "web"),
+        name="playground_static",
+    )
     app.include_router(logs_router)
     app.include_router(playground_router)
     return app

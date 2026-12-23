@@ -14,6 +14,7 @@ from app.core.schemas import (
     ToolMetadata,
 )
 from app.core.security import verify_client_api_key
+from app.tools.builtin.executor import get_builtin_tool_contracts
 
 router = APIRouter(
     prefix="/api/agent",
@@ -47,6 +48,29 @@ async def get_ecosystem(
 ) -> EcosystemResponse:
     #//- trả về hệ sinh thái tài nguyên theo đúng cặp (project_code, tenant_id)
     return await registry.get_ecosystem(project_code=project_code, tenant_id=tenant_id)
+
+
+@router.get("/builtins", response_model=list[ToolMetadata])
+async def list_builtin_tools() -> list[ToolMetadata]:
+    #//- trả danh sách tool built-in mặc định của hệ thống từ một nguồn chân lý duy nhất
+    return [
+        ToolMetadata(
+            id=c.name,
+            name=c.name,
+            description=c.description,
+            tenant_id="*",
+            input_schema=c.input_schema,
+            access_level=c.access_level,
+            allowed_roles=c.allowed_roles,
+            source=c.source,
+            execution_mode=c.execution_mode,
+            timeout_seconds=c.timeout_seconds,
+            requires_hitl=c.requires_hitl,
+            is_active=c.is_active,
+            metadata=c.metadata,
+        )
+        for c in get_builtin_tool_contracts()
+    ]
 
 
 @router.get("/sync/status", response_model=SyncStatusResponse)
