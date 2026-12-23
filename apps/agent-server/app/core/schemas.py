@@ -33,6 +33,7 @@ class ToolMetadata(BaseModel):
     tenant_id: str | None = None
     input_schema: dict[str, Any] = Field(default_factory=dict)
     access_level: ToolAccessLevel = "read"
+    allowed_roles: list[str] = Field(default_factory=list)
     source: ToolSource = "http"
     execution_mode: ToolExecutionMode = "proxy"
     endpoint: str | None = None
@@ -57,6 +58,8 @@ class RolePolicy(BaseModel):
     admin_roles: list[str] = Field(default_factory=list)
     internal_roles: list[str] = Field(default_factory=list)
     role_agent_map: dict[str, list[str]] = Field(default_factory=dict)
+    #//- ánh xạ tùy chọn role nghiệp vụ -> danh sách mức quyền tool (read/write/destructive)
+    role_tool_access: dict[str, list[ToolAccessLevel]] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

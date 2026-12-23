@@ -35,6 +35,10 @@ class ToolContract(BaseModel):
         description="json schema đầu vào của tool",
     )
     access_level: ToolAccessLevel = "read"
+    allowed_roles: list[str] = Field(
+        default_factory=list,
+        description="danh sách role được phép dùng riêng tool này (nếu có sẽ ưu tiên hơn access_level)",
+    )
     source: ToolSource = "builtin"
     execution_mode: ToolExecutionMode = "local"
     timeout_seconds: float = Field(default=30.0, gt=0)
@@ -71,6 +75,7 @@ class ToolContract(BaseModel):
             description=meta.description,
             input_schema=meta.input_schema or {"type": "object", "properties": {}},
             access_level=meta.access_level,
+            allowed_roles=list(meta.allowed_roles),
             source=meta.source,
             execution_mode=meta.execution_mode,
             timeout_seconds=meta.timeout_seconds,
