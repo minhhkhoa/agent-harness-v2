@@ -273,3 +273,65 @@ async def test_gateway_caches_clients_and_aclose_shuts_them_down() -> None:
     await gateway.aclose()
     assert len(gateway._clients) == 0
     assert closed == ["tier1", "tier2"]
+
+
+def test_load_llm_tiers_reads_disable_thinking_flags() -> None:
+    #//- kiểm tra load_llm_tiers_from_settings đọc đúng cờ disable_thinking cho từng tier
+    from app.core.config import Settings
+    from app.llm.gateway import load_llm_tiers_from_settings
+
+    settings = Settings(
+        _env_file=None,
+        llm_tier1_api_key="k1",
+        llm_tier1_model="m1",
+        llm_tier1_disable_thinking=True,
+        llm_tier2_api_key="k2",
+        llm_tier2_model="m2",
+    )
+    tiers = load_llm_tiers_from_settings(settings)
+    assert len(tiers) == 2
+    assert tiers[0].disable_thinking is True
+    assert tiers[1].disable_thinking is False
+
+
+async def test_gateway_sends_extra_body_when_disable_thinking_enabled() -> None:
+    #//- kiểm tra invoke và stream chỉ gửi extra_body thinking disabled khi cờ được bật
+    from types import SimpleNamespace
+
+    captured_kwargs: list[dict] = []
+
+    async def fake_create(**kwargs):
+        captured_kwargs.append(kwargs)
+        if kwargs.get("stream"):
+            async def _gen():
+                yield SimpleNamespace(
+                    model=kwargs["model"],
+                    usage=None,
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))],
+                )
+            return _gen()
+        return SimpleNamespace(
+            model=kwargs["model"],
+            usage=None,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+        )
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+        close=lambda: None,
+    )
+
+    tier_off = LLMProviderConfig(name="tier1", api_key="k1", model="m1", disable_thinking=True)
+    tier_on = LLMProviderConfig(name="tier2", api_key="k2", model="m2", disable_thinking=False)
+    gateway = TieredLLMGateway([tier_off, tier_on])
+    gateway._get_or_create_client = lambda _tier: fake_client  # type: ignore[method-assign]
+
+    await gateway._default_openai_invoke(tier_off, [{"role": "user", "content": "hi"}], None)
+    await gateway._default_openai_invoke(tier_on, [{"role": "user", "content": "hi"}], None)
+    _ = [c async for c in gateway._default_openai_stream(tier_off, [{"role": "user", "content": "hi"}], None)]
+    _ = [c async for c in gateway._default_openai_stream(tier_on, [{"role": "user", "content": "hi"}], None)]
+
+    assert captured_kwargs[0].get("extra_body") == {"thinking": {"type": "disabled"}}
+    assert "extra_body" not in captured_kwargs[1]
+    assert captured_kwargs[2].get("extra_body") == {"thinking": {"type": "disabled"}}
+    assert "extra_body" not in captured_kwargs[3]

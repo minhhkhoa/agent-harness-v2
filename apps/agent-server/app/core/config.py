@@ -79,14 +79,26 @@ class Settings(BaseSettings):
     llm_tier1_base_url: str | None = Field(default=None)
     llm_tier1_api_key: str | None = Field(default=None)
     llm_tier1_model: str | None = Field(default=None)
+    llm_tier1_disable_thinking: bool = Field(
+        default=False,
+        description="tắt chế độ thinking cho tier 1 khi provider hỗ trợ tham số extra_body thinking.type=disabled",
+    )
 
     llm_tier2_base_url: str | None = Field(default=None)
     llm_tier2_api_key: str | None = Field(default=None)
     llm_tier2_model: str | None = Field(default=None)
+    llm_tier2_disable_thinking: bool = Field(
+        default=False,
+        description="tắt chế độ thinking cho tier 2 khi provider hỗ trợ tham số extra_body thinking.type=disabled",
+    )
 
     llm_tier3_base_url: str | None = Field(default=None)
     llm_tier3_api_key: str | None = Field(default=None)
     llm_tier3_model: str | None = Field(default=None)
+    llm_tier3_disable_thinking: bool = Field(
+        default=False,
+        description="tắt chế độ thinking cho tier 3 khi provider hỗ trợ tham số extra_body thinking.type=disabled",
+    )
 
     def require_api_key(self) -> str:
         #//- fail-fast nếu thiếu api key khi bảo vệ endpoint nội bộ

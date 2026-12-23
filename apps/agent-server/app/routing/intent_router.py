@@ -9,9 +9,9 @@ from app.routing.bm25 import BM25ToolIndex
 from app.routing.schemas import DialogueContext, IntentType, LocaleRules, RoutingDecision, ToolScore
 from app.routing.text_utils import (
     detect_generic_entity,
-    extract_active_clauses,
     get_default_locale_rules,
     normalize_text,
+    split_clauses_with_negation,
     strip_non_math_entities,
     tokenize,
 )
@@ -118,6 +118,18 @@ def _check_dialogue_state_continuation(
     return None
 
 
+#//- mẫu câu mệnh lệnh hành động mở đầu để không bị từ "thông tin"/"info" kéo nhầm sang KNOWLEDGE
+_IMPERATIVE_ACTION_RE = re.compile(
+    r"^(?:hay|vui\s+long|giup\s+toi|lam\s+on|please|kindly|xem|tra\s+cuu|kiem\s+tra|tim|tim\s+kiem|lay|mo|gui|tao|cap\s+nhat|show|view|get|check|find|search|lookup|fetch|open|send|create|update)\s+",
+    re.IGNORECASE,
+)
+#//- mẫu câu hỏi thực sự rõ ràng (luôn ưu tiên inquiry ngay cả khi bắt đầu bằng động từ)
+_STRICT_QUESTION_RE = re.compile(
+    r"\b(?:la\s+gi|nhu\s+the\s+nao|the\s+nao|ra\s+sao|bao\s+nhieu|bao\s+lau|o\s+dau|khi\s+nao|tai\s+sao|vi\s+sao|co\s+duoc\s+khong|co\s+mat\s+phi\s+khong|co\s+the\s+khong|chinh\s+sach|quy\s+dinh|quy\s+trinh|what|how|why|where|when|who|which|policy|policies|can\s+i|is\s+it|does\s+it)\b",
+    re.IGNORECASE,
+)
+
+
 def _check_inquiry_dominance(
     text: str,
     rules: LocaleRules,
@@ -127,14 +139,55 @@ def _check_inquiry_dominance(
     inquiry_patterns = _compile_patterns(rules.inquiry_patterns)
     if not _matches_any(normalized, inquiry_patterns):
         return False
-    #//- nếu câu kết thúc bằng dấu hỏi hoặc mang từ khóa hỏi rõ ràng thì ưu tiên coi là inquiry
-    action_imperative_re = re.compile(
-        r"^(?:hay|vui\s+long|giup\s+toi|lam\s+on|please|kindly)\s+",
-        re.IGNORECASE,
-    )
-    if action_imperative_re.search(normalized) and not normalized.endswith("?"):
+    #//- câu mệnh lệnh không có dấu hỏi và không chứa từ nghi vấn/chính sách rõ ràng thì ưu tiên ACTION
+    if (
+        _IMPERATIVE_ACTION_RE.search(normalized)
+        and not normalized.endswith("?")
+        and not _STRICT_QUESTION_RE.search(normalized)
+    ):
         return False
     return True
+
+
+def _exclude_negated_tools(
+    tool_scores: list[ToolScore],
+    tools_by_name: dict[str, ToolContract],
+    negated_clauses: list[str],
+    active_clauses: list[str],
+    entities: list[str],
+    *,
+    do_strip_accents: bool,
+) -> list[ToolScore]:
+    #//- loại các tool có động từ/tên riêng chỉ xuất hiện trong mệnh đề phủ định (tránh lọt cancel_order ở T35/T36)
+    if not negated_clauses or not tool_scores:
+        return tool_scores
+    entity_tokens: set[str] = set()
+    for ent in entities:
+        if ent.startswith("id:"):
+            entity_tokens.update(tokenize(ent[3:], do_strip_accents=do_strip_accents))
+    neg_tokens: set[str] = set()
+    for clause in negated_clauses:
+        neg_tokens.update(tokenize(clause, do_strip_accents=do_strip_accents))
+    act_tokens: set[str] = set()
+    for clause in active_clauses:
+        act_tokens.update(tokenize(clause, do_strip_accents=do_strip_accents))
+    negated_only = neg_tokens - act_tokens - entity_tokens
+    if not negated_only:
+        return tool_scores
+
+    kept: list[ToolScore] = []
+    for item in tool_scores:
+        contract = tools_by_name.get(item.tool_name)
+        if contract is None:
+            kept.append(item)
+            continue
+        #//- chỉ xét token của tên tool và 2 từ đầu mô tả (thường là động từ hành động đặc trưng)
+        name_tokens = set(tokenize(contract.name, do_strip_accents=do_strip_accents))
+        desc_head_tokens = set(tokenize(contract.description or "", do_strip_accents=do_strip_accents)[:2])
+        if (name_tokens | desc_head_tokens) & negated_only:
+            continue
+        kept.append(item)
+    return kept
 
 
 def _merge_url_tool_scores(
@@ -236,7 +289,7 @@ class IntentRouter:
         #//- chuẩn hóa, tách mệnh đề phủ định và nhận diện entity kỹ thuật chung
         compiled = self._get_compiled(rules)
         entities = detect_generic_entity(raw_query)
-        active_clauses = extract_active_clauses(raw_query, rules)
+        active_clauses, negated_clauses = split_clauses_with_negation(raw_query, rules)
         effective_text = " ".join(active_clauses) if active_clauses else raw_query
         normalized_raw = normalize_text(raw_query, do_strip_accents=rules.strip_accents)
         normalized_eff = normalize_text(effective_text, do_strip_accents=rules.strip_accents)
@@ -254,9 +307,12 @@ class IntentRouter:
                 entities=entities,
             )
 
-        #//- tầng 2: regex cho các mẫu chắc chắn (chỉ bắt mẫu thuần, không viết regex nghiệp vụ)
-        is_chitchat = _matches_any(normalized_raw, compiled.chitchat)
-        if is_chitchat and not (dialogue and dialogue.has_image) and not entities:
+        #//- tầng 2: regex cho các mẫu chắc chắn (khớp cả câu hoặc mọi mệnh đề đều là chitchat)
+        is_chitchat = _matches_any(normalized_raw, compiled.chitchat) or all(
+            _matches_any(normalize_text(cl, do_strip_accents=rules.strip_accents), compiled.chitchat)
+            for cl in active_clauses
+        )
+        if is_chitchat and not (dialogue and dialogue.has_image) and not entities and not negated_clauses:
             return _done(
                 "CHITCHAT",
                 0.95,
@@ -275,8 +331,18 @@ class IntentRouter:
         is_inquiry = _check_inquiry_dominance(effective_text, rules)
 
         #//- tầng 3: vocab động + bm25 trên danh sách tool của đúng (project_code, tenant_id)
+        tools_by_name = {tool.name: tool for tool in active_tools}
         index = BM25ToolIndex(active_tools, do_strip_accents=rules.strip_accents)
-        tool_scores = index.score(effective_text, top_k=top_k) if active_tools else []
+        raw_tool_scores = index.score(effective_text, top_k=top_k) if active_tools else []
+        tool_scores = _exclude_negated_tools(
+            raw_tool_scores,
+            tools_by_name,
+            negated_clauses,
+            active_clauses,
+            entities,
+            do_strip_accents=rules.strip_accents,
+        )
+        non_url_tool_scores = [item for item in tool_scores if item.tool_name != "fetch_web_page"]
         tool_scores = _merge_url_tool_scores(active_tools, tool_scores, entities)
         has_url = any(ent.startswith("url:") for ent in entities)
         #//- tránh nâng lên COMPLEX hoặc đè DATE khi chỉ khớp duy nhất 1 từ chung (vd: "ngay" lặp nhiều lần trong description)
@@ -285,13 +351,19 @@ class IntentRouter:
             and len(tool_scores[0].matched_terms) >= 2
             and tool_scores[0].score >= 0.8
         )
+        #//- chỉ coi là ghép ảnh + hành động khi có tool ghi/xóa khớp trong bm25 (tránh đẩy câu đọc ảnh thuần sang COMPLEX)
+        has_mutating_tool_match = any(
+            (contract := tools_by_name.get(item.tool_name)) is not None
+            and contract.access_level in ("write", "destructive")
+            for item in tool_scores
+        )
 
         #//- kiểm tra đa ý định (COMPLEX) khi có từ 2 nhóm tín hiệu mạnh chồng lấn (ngày tháng đi kèm action chỉ là tham số)
         signal_count = sum(
             [
-                has_image and (is_math or is_knowledge or has_strong_tool_match),
+                has_image and (is_math or is_knowledge or has_mutating_tool_match),
                 is_math and (has_action or has_strong_tool_match),
-                has_url and has_strong_tool_match and len(tool_scores) >= 2,
+                has_url and has_strong_tool_match and len(non_url_tool_scores) >= 2,
             ]
         )
         if signal_count >= 1:
@@ -334,6 +406,18 @@ class IntentRouter:
                 0.88,
                 "regex",
                 "matched_date_pattern",
+                active_clauses=active_clauses,
+                entities=entities,
+                tool_scores=tool_scores,
+            )
+
+        #//- câu chứa url mà không khớp mạnh nhiều tool nội bộ -> ưu tiên KNOWLEDGE để kéo fetch_web_page
+        if has_url and not non_url_tool_scores:
+            return _done(
+                "KNOWLEDGE",
+                0.78,
+                "regex",
+                "url_detected_fetch_web",
                 active_clauses=active_clauses,
                 entities=entities,
                 tool_scores=tool_scores,

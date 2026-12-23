@@ -14,6 +14,7 @@ class LLMProviderConfig(BaseModel):
     api_key: str
     model: str
     timeout_seconds: float = 30.0
+    disable_thinking: bool = False
 
 
 class ToolCallRecord(BaseModel):

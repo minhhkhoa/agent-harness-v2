@@ -5,7 +5,11 @@ import unicodedata
 from app.routing.schemas import LocaleRules
 
 #//- biểu thức chính quy biên dịch sẵn để giữ latency thấp hơn 15ms mỗi câu
-_CLAUSE_SPLIT_RE = re.compile(r"[,;.\n!?]+|\s+(?:nhưng|nhung|mà|ma|tuy nhiên|tuy nhien|còn|con|rồi|roi|và|va|but|however|instead|rather|and|then)\s+", re.IGNORECASE)
+#//- chỉ cắt dấu chấm khi theo sau là khoảng trắng hoặc cuối chuỗi để không cắt số thập phân (1.08) hay url
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[,;\n!?]+|\.(?=\s|$)|\s+(?:nhưng|nhung|mà|ma|tuy nhiên|tuy nhien|còn|con|rồi|roi|và|va|but|however|instead|rather|and|then)\s+",
+    re.IGNORECASE,
+)
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_À-ỹ]+")
 _CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -40,7 +44,7 @@ DEFAULT_LOCALE_RULES = LocaleRules(
         r"^(?:ok|oke|okay|okey|uk|uh|um|u|vang|da|dong\s+y|xac\s+nhan|chot|lam\s+di|tien\s+hanh|thuc\s+hien\s+di|co\s+chu|dung\s+roi|chinh\s+xac|yes|yep|yeah|sure|confirm|confirmed|approve|approved|proceed|go\s+ahead|do\s+it|no|nope|cancel|reject|huy|khong|thoi|bo\s+di)[\s!.]*$",
     ],
     chitchat_patterns=[
-        r"^(?:hi|hello|hey|halo|alo|xin\s+chao|chao|chao\s+buoi\s+(?:sang|chieu|toi)|good\s+(?:morning|afternoon|evening)|cam\s+on(?:\s+nhieu)?|thank\s+you(?:\s+(?:so\s+much|very\s+much))?|thanks(?:\s+(?:a\s+lot|so\s+much))?|tks|tam\s+biet|bye|goodbye|hen\s+gap\s+lai|ban\s+khoe\s+khong|how\s+are\s+you|ban\s+la\s+ai|who\s+are\s+you|ok|oke|okay|da|vang)(?:\s+(?:ban|anh|chi|em|there|everyone|all|team|bot))?[\s!?.,]*$",
+        r"^(?:hi|hello|hey|halo|alo|xin\s+chao|chao|chao\s+buoi\s+(?:sang|chieu|toi)|good\s+(?:morning|afternoon|evening)|cam\s+on|thank\s+you|thanks|tks|tam\s+biet|bye|goodbye|hen\s+gap\s+lai|(?:hom\s+nay\s+)?ban\s+khoe\s+khong|how\s+are\s+you|ban\s+la\s+ai|who\s+are\s+you|ok|oke|okay|da|vang)(?:\s+(?:ban|anh|chi|em|ad|bot|shop|there|everyone|all|team))?(?:\s+(?:rat\s+nhieu|nhieu|lam|qua|so\s+much|very\s+much|a\s+lot))?(?:\s+(?:nhe|nha|a|oi|ne|hen|chu))?[\s!?.,]*$",
     ],
     math_patterns=[
         r"\d+(?:[.,]\d+)?\s*(?:[\+\-\*\/\^%]|x)\s*\d+(?:[.,]\d+)?",
@@ -51,7 +55,7 @@ DEFAULT_LOCALE_RULES = LocaleRules(
         r"\b(?:today|yesterday|tomorrow|next\s+(?:week|month|year)|last\s+(?:week|month|year)|this\s+(?:week|month|year)|what\s+time|what\s+day|what\s+date|current\s+time|current\s+date|days?\s+(?:from\s+now|ago))\b",
     ],
     image_patterns=[
-        r"\b(?:hinh\s+anh|buc\s+anh|trong\s+anh|phan\s+tich\s+anh|doc\s+anh|kiem\s+tra\s+anh|anh\s+nay|image|picture|photo|screenshot|ocr)\b",
+        r"\b(?:hinh\s+anh|buc\s+anh|trong\s+anh|xem\s+(?:hinh\s+)?anh|phan\s+tich\s+(?:\w+\s+){0,3}(?:hinh\s+|buc\s+)?anh|doc\s+anh|kiem\s+tra\s+anh|anh\s+nay|image|picture|photo|screenshot|ocr)\b",
     ],
     knowledge_patterns=[
         r"\b(?:chinh\s+sach|quy\s+dinh|quy\s+trinh|tai\s+lieu|huong\s+dan|bang\s+gia|faq|dieu\s+khoan|policy|policies|document|docs|manual|faq|terms|procedure)\b",
@@ -113,21 +117,27 @@ def tokenize(text: str, *, do_strip_accents: bool = False) -> list[str]:
     return tokens
 
 
-def extract_active_clauses(text: str, rules: LocaleRules) -> list[str]:
-    #//- tách câu thành các mệnh đề và loại bỏ mệnh đề phủ định nếu còn mệnh đề hiệu lực khác
+def split_clauses_with_negation(text: str, rules: LocaleRules) -> tuple[list[str], list[str]]:
+    #//- tách câu thành hai danh sách: (active_clauses, negated_clauses) để vừa lọc text vừa phạt tool bị phủ định
     raw_clauses = [seg.strip() for seg in _CLAUSE_SPLIT_RE.split(text or "") if seg and seg.strip()]
     if not raw_clauses:
-        return []
+        return [], []
 
     neg_compiled = [re.compile(pat, re.IGNORECASE) for pat in rules.negation_patterns]
     active: list[str] = []
+    negated: list[str] = []
     for clause in raw_clauses:
         normalized = normalize_text(clause, do_strip_accents=rules.strip_accents)
         if any(pat.search(normalized) for pat in neg_compiled):
+            negated.append(clause)
             continue
         active.append(clause)
+    return active, negated
 
-    #//- nếu toàn bộ câu đều mang tính phủ định thì trả rỗng để router không tự đoán hành động
+
+def extract_active_clauses(text: str, rules: LocaleRules) -> list[str]:
+    #//- tách câu thành các mệnh đề và loại bỏ mệnh đề phủ định nếu còn mệnh đề hiệu lực khác
+    active, _ = split_clauses_with_negation(text, rules)
     return active
 
 

@@ -32,11 +32,29 @@ def load_llm_tiers_from_settings(settings: Settings) -> list[LLMProviderConfig]:
     #//- đọc tối đa 3 tier llm từ env, bỏ qua tier chưa cấu hình api_key hoặc model
     tiers: list[LLMProviderConfig] = []
     raw_tiers = [
-        ("tier1", settings.llm_tier1_base_url, settings.llm_tier1_api_key, settings.llm_tier1_model),
-        ("tier2", settings.llm_tier2_base_url, settings.llm_tier2_api_key, settings.llm_tier2_model),
-        ("tier3", settings.llm_tier3_base_url, settings.llm_tier3_api_key, settings.llm_tier3_model),
+        (
+            "tier1",
+            settings.llm_tier1_base_url,
+            settings.llm_tier1_api_key,
+            settings.llm_tier1_model,
+            settings.llm_tier1_disable_thinking,
+        ),
+        (
+            "tier2",
+            settings.llm_tier2_base_url,
+            settings.llm_tier2_api_key,
+            settings.llm_tier2_model,
+            settings.llm_tier2_disable_thinking,
+        ),
+        (
+            "tier3",
+            settings.llm_tier3_base_url,
+            settings.llm_tier3_api_key,
+            settings.llm_tier3_model,
+            settings.llm_tier3_disable_thinking,
+        ),
     ]
-    for name, base_url, api_key, model in raw_tiers:
+    for name, base_url, api_key, model, disable_thinking in raw_tiers:
         if api_key and api_key.strip() and model and model.strip():
             tiers.append(
                 LLMProviderConfig(
@@ -44,6 +62,7 @@ def load_llm_tiers_from_settings(settings: Settings) -> list[LLMProviderConfig]:
                     base_url=base_url.strip() if base_url and base_url.strip() else None,
                     api_key=api_key.strip(),
                     model=model.strip(),
+                    disable_thinking=disable_thinking,
                 )
             )
     return tiers
@@ -150,6 +169,9 @@ class TieredLLMGateway:
         }
         if tools:
             kwargs["tools"] = tools
+        if tier.disable_thinking:
+            #//- tắt chế độ suy luận (thinking) qua extra_body theo chuẩn openai-compatible
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         completion = await client.chat.completions.create(**kwargs)
         choice = completion.choices[0].message
         tool_calls: list[ToolCallRecord] = []
@@ -231,6 +253,9 @@ class TieredLLMGateway:
         }
         if tools:
             kwargs["tools"] = tools
+        if tier.disable_thinking:
+            #//- tắt chế độ suy luận (thinking) qua extra_body theo chuẩn openai-compatible khi stream
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         stream = await client.chat.completions.create(**kwargs)
         last_model = tier.model
         prompt_tokens = 0
