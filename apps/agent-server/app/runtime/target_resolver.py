@@ -31,13 +31,14 @@ def _pick_primary_agent(
 def _filter_workers(
     requested_workers: Sequence[str] | None,
 ) -> list[str]:
-    #//- chuẩn hóa danh sách virtual worker built-in, loại bỏ trùng lặp và tên rỗng
+    #//- chuẩn hóa danh sách virtual worker built-in, loại bỏ trùng lặp, tên rỗng và tên không hợp lệ
     source = requested_workers if requested_workers is not None else BUILTIN_VIRTUAL_WORKERS
+    allowed = set(BUILTIN_VIRTUAL_WORKERS)
     result: list[str] = []
     seen: set[str] = set()
     for name in source:
         clean = name.strip()
-        if clean and clean not in seen:
+        if clean and clean in allowed and clean not in seen:
             seen.add(clean)
             result.append(clean)
     return result

@@ -9,10 +9,12 @@ from app.core.schemas import AgentMetadata, RolePolicy
 from app.llm.contract import LLMGateway
 from app.runtime.graph_schemas import (
     AgentGraphState,
+    PendingApproval,
     StructuredHandoff,
     TargetResolution,
 )
 from app.runtime.handoff import validate_handoff
+from app.runtime.hitl import RedisApprovalStore, make_hitl_tool_runner
 from app.runtime.virtual_workers import (
     ToolRunnerFn,
     get_virtual_worker_spec,
@@ -119,6 +121,8 @@ def build_agent_graph(
     knowledge_retriever: KnowledgeRetrieverFn | None = None,
     role_policy: RolePolicy | None = None,
     tools_by_name: dict[str, ToolContract] | None = None,
+    approval_store: RedisApprovalStore | None = None,
+    trace_id: str = "",
     max_steps: int = 2,
 ) -> Any:
     #//- lắp ráp và biên dịch stategraph langgraph cho đúng 1 request theo target_resolution
@@ -259,13 +263,22 @@ def build_agent_graph(
                 "turn_step_count": step_count + 1,
             }
 
+        captured_approvals: list[PendingApproval] = []
         if validation.target_is_virtual:
+            hitl_runner = make_hitl_tool_runner(
+                tool_runner,
+                tools_by_name=tools_by_name,
+                approval_store=approval_store,
+                trace_id=trace_id,
+                agent_id=to_agent,
+                captured_approvals=captured_approvals,
+            )
             handoff = await run_virtual_worker(
                 worker_name=to_agent,
                 task=task,
                 ctx=ctx,
                 llm_gateway=llm_gateway,
-                tool_runner=tool_runner,
+                tool_runner=hitl_runner,
                 from_agent="supervisor",
                 task_context=state.get("pre_rag_context"),
             )
@@ -283,10 +296,20 @@ def build_agent_graph(
                     error=f"worker exception: {type(exc).__name__}: {exc}",
                 )
 
+        #//- lấy bản ghi pending_approval nếu worker vừa tạm dừng chờ duyệt hitl
+        pending_approval: PendingApproval | None = (
+            captured_approvals[-1] if captured_approvals else None
+        )
+        if pending_approval is None and handoff.status == "pending_approval":
+            raw_pending = handoff.metadata.get("pending_approval")
+            if isinstance(raw_pending, dict):
+                pending_approval = PendingApproval.model_validate(raw_pending)
+
         existing_handoffs.append(handoff)
-        #//- termination rule: worker trả kết quả (dù thành công hay lỗi 500) đều dừng lượt và sang synthesize
+        #//- termination rule: worker trả kết quả (thành công, lỗi 500 hoặc pending_approval) đều dừng lượt
         return {
             "handoffs": existing_handoffs,
+            "pending_approval": pending_approval,
             "error": handoff.error if handoff.status in ("error", "denied") else None,
             "should_stop": True,
             "turn_step_count": step_count + 1,
@@ -316,6 +339,15 @@ def build_agent_graph(
                 "should_stop": True,
             }
         if last.status == "pending_approval":
+            pending = state.get("pending_approval")
+            if pending is not None:
+                return {
+                    "final_reply": (
+                        f"Thao tác '{pending.tool_name}' tại '{last.to_agent}' đang chờ phê duyệt "
+                        f"(approval_id={pending.approval_id})."
+                    ),
+                    "should_stop": True,
+                }
             return {
                 "final_reply": f"Thao tác tại '{last.to_agent}' đang chờ người dùng phê duyệt.",
                 "should_stop": True,

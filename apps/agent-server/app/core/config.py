@@ -50,6 +50,11 @@ class Settings(BaseSettings):
         ge=0,
         description="ttl của feedback trên redis (giây); 0 là không hết hạn",
     )
+    hitl_approval_ttl_seconds: int = Field(
+        default=1800,
+        ge=0,
+        description="ttl của yêu cầu chờ duyệt hitl trên redis (giây); 0 là không hết hạn",
+    )
 
     #//- cấu hình built-in tools & tối ưu ảnh vision (slice 4a)
     tavily_api_key: str | None = Field(

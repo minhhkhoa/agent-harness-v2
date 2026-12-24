@@ -244,3 +244,10 @@ def test_compress_tool_output_handles_short_json_and_long_text() -> None:
     compressed = compress_tool_output(payload, max_chars=250)
     assert len(compressed) <= 250
     assert "truncated, original_chars=" in compressed
+
+    #//- đảm bảo không crash khi dict/list chứa kiểu dữ liệu không hỗ trợ json mặc định
+    from datetime import datetime, timezone
+
+    non_json_payload: dict[str, Any] = {"ts": datetime(2026, 1, 1, tzinfo=timezone.utc), "amount": 100}
+    serialized = compress_tool_output(non_json_payload, max_chars=200)
+    assert "2026-01-01" in serialized

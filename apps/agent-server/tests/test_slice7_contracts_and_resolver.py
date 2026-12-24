@@ -194,3 +194,13 @@ def test_resolve_target_without_routing_decision() -> None:
 
     multi = resolve_target(accessible_agents=[_make_agent("a"), _make_agent("b")])
     assert multi.mode == "virtual_team"
+
+
+def test_resolve_target_filters_unknown_virtual_workers() -> None:
+    #//- loại bỏ tên worker lạ không nằm trong danh sách built-in hợp lệ
+    res = resolve_target(
+        accessible_agents=[_make_agent("a"), _make_agent("b")],
+        routing_decision=_make_routing("COMPLEX"),
+        virtual_worker_names=["analyst", "unknown_worker", "  ", "analyst"],
+    )
+    assert res.virtual_worker_names == ["analyst"]

@@ -68,6 +68,18 @@ class ResumeRequest(BaseModel):
     comment: str = ""
 
 
+class ResumeResponse(BaseModel):
+    #//- kết quả trả về sau khi xử lý duyệt hoặc từ chối yêu cầu hitl
+    approval_id: str
+    status: ApprovalStatus
+    tool_name: str
+    tool_ok: bool = False
+    reply: str = ""
+    error: str | None = None
+    decided_at: str | None = None
+    decided_by: str | None = None
+
+
 class TargetResolution(BaseModel):
     #//- kết quả phân giải hướng thực thi giữa direct_agent và virtual_team
     mode: ExecutionTargetMode

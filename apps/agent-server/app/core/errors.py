@@ -34,6 +34,12 @@ class NotFoundError(AppError):
         super().__init__(message, status_code=404, code="not_found")
 
 
+class ConflictError(AppError):
+    #//- lỗi xung đột trạng thái nghiệp vụ (vd: duyệt lại yêu cầu hitl đã xử lý)
+    def __init__(self, message: str = "resource state conflict") -> None:
+        super().__init__(message, status_code=409, code="conflict")
+
+
 class LLMGatewayError(AppError):
     #//- lỗi khi toàn bộ tầng llm fallback đều thất bại
     def __init__(self, message: str = "all llm tiers failed") -> None:

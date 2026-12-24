@@ -204,6 +204,18 @@ async def run_virtual_worker(
             )
 
         if not tool_result.ok:
+            #//- nếu tool bị chốt hitl tạm dừng thì chuyển thẳng handoff sang pending_approval kèm dữ liệu duyệt
+            pending_meta = tool_result.metadata.get("pending_approval")
+            if isinstance(pending_meta, dict):
+                return StructuredHandoff(
+                    from_agent=from_agent,
+                    to_agent=spec.name,
+                    task=clean_task,
+                    status="pending_approval",
+                    selected_tools=used_tools,
+                    error=tool_result.error,
+                    metadata={"pending_approval": pending_meta},
+                )
             return StructuredHandoff(
                 from_agent=from_agent,
                 to_agent=spec.name,

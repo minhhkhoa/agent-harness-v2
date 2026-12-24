@@ -14,6 +14,7 @@ from app.analytics.usage_store import RedisUsageStore
 from app.api.chat import router as chat_router
 from app.api.feedback import router as feedback_router
 from app.api.health import router as health_router
+from app.api.hitl import router as hitl_router
 from app.api.logs import router as logs_router
 from app.api.openai_compat import router as openai_compat_router
 from app.api.playground import router as playground_router
@@ -30,6 +31,7 @@ from app.memory.summarizer import BackgroundSummarizer
 from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
+from app.runtime.hitl import RedisApprovalStore
 from app.runtime.pipeline import ExecutionPipeline
 
 
@@ -76,6 +78,10 @@ def _build_lifespan(app_settings: Settings):
                 snapshot_store=trace_snapshot_store,
                 ttl_seconds=app_settings.feedback_ttl_seconds,
             )
+            approval_store = RedisApprovalStore(
+                redis_client=redis_client,
+                ttl_seconds=app_settings.hitl_approval_ttl_seconds,
+            )
             memory = RedisShortTermMemory(
                 redis_client=redis_client,
                 max_history_messages=app_settings.max_history_messages,
@@ -102,6 +108,8 @@ def _build_lifespan(app_settings: Settings):
             app.state.usage_store = usage_store
             app.state.trace_snapshot_store = trace_snapshot_store
             app.state.feedback_store = feedback_store
+            app.state.approval_store = approval_store
+            app.state.hitl_tool_runner = None
             app.state.pipeline = ExecutionPipeline(
                 registry=registry,
                 llm_gateway=llm_gateway,
@@ -120,6 +128,8 @@ def _build_lifespan(app_settings: Settings):
             app.state.usage_store = None
             app.state.trace_snapshot_store = None
             app.state.feedback_store = None
+            app.state.approval_store = None
+            app.state.hitl_tool_runner = None
             app.state.pipeline = None
 
         try:
@@ -161,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(registry_router)
     app.include_router(chat_router)
+    app.include_router(hitl_router)
     app.include_router(feedback_router)
     app.include_router(usage_router)
     app.include_router(openai_compat_router)

@@ -185,7 +185,7 @@ def compress_tool_output(
     if isinstance(raw_output, str):
         text = raw_output.strip()
     elif isinstance(raw_output, (dict, list)):
-        text = json.dumps(raw_output, ensure_ascii=False, separators=(",", ":"))
+        text = json.dumps(raw_output, ensure_ascii=False, separators=(",", ":"), default=str)
     else:
         text = str(raw_output).strip()
 
