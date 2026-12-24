@@ -47,6 +47,8 @@ class PendingApproval(BaseModel):
     tenant_id: str = "default"
     session_id: str = Field(..., min_length=1)
     trace_id: str = Field(..., min_length=1)
+    user_id: str | None = None
+    staff_id: str | None = None
     agent_id: str = Field(..., min_length=1)
     tool_name: str = Field(..., min_length=1)
     tool_arguments: dict[str, Any] = Field(default_factory=dict)

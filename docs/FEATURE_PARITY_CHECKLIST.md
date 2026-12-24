@@ -83,14 +83,14 @@
 
 ## 8. Multi-Agent, Handoff & HITL (Slice 7)
 
-- [ ] Dynamic `StateGraph` (LangGraph) hỗ trợ **Direct Agent** và **Virtual Team** (`resolve_target`)
-- [ ] Single-Turn Flattening
-- [ ] **Pre-RAG Node** tự động nạp tri thức trước khi vào Supervisor
-- [ ] 3 built-in virtual workers: `web_researcher`, `analyst`, `image_analyst`
-- [ ] Anti-Loop & Termination Rule (dừng ngay khi tool/worker trả kết quả hoặc lỗi)
-- [ ] Handoff tracking (`record/get/clear_session_handoff`) + `validate_handoff` kiểm tra RBAC
-- [ ] _(Mới v2)_ **Structured Handoff Contract** (JSON) + Context Isolation + Tool Output Compression
-- [ ] _(Mới v2)_ **HITL** (`interrupt()` + `POST /api/agent/resume`)
+- [x] Dynamic `StateGraph` (LangGraph) hỗ trợ **Direct Agent** và **Virtual Team** (`resolve_target`)
+- [x] Single-Turn Flattening
+- [x] **Pre-RAG Node** tự động nạp tri thức trước khi vào Supervisor
+- [x] 3 built-in virtual workers: `web_researcher`, `analyst`, `image_analyst`
+- [x] Anti-Loop & Termination Rule (dừng ngay khi tool/worker trả kết quả hoặc lỗi)
+- [x] Handoff tracking (`record/get/clear_session_handoff`) + `validate_handoff` kiểm tra RBAC
+- [x] _(Mới v2)_ **Structured Handoff Contract** (JSON) + Context Isolation + Tool Output Compression
+- [x] _(Mới v2)_ **HITL** (Redis `PendingApproval` + atomic Lua CAS + `POST /api/agent/resume`)
 
 ## 9. Knowledge Engine & RAG (Slice 8)
 

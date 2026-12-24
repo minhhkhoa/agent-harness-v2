@@ -33,6 +33,8 @@ from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
 from app.runtime.hitl import RedisApprovalStore
 from app.runtime.pipeline import ExecutionPipeline
+from app.tools.builtin.executor import BuiltinToolExecutor, get_builtin_tool_contracts
+from app.tools.registry import ToolRegistry
 
 
 def _build_lifespan(app_settings: Settings):
@@ -82,6 +84,14 @@ def _build_lifespan(app_settings: Settings):
                 redis_client=redis_client,
                 ttl_seconds=app_settings.hitl_approval_ttl_seconds,
             )
+            tool_registry = ToolRegistry()
+            tool_registry.register_executor("builtin", BuiltinToolExecutor(http_client=http_pool))
+            for builtin_contract in get_builtin_tool_contracts():
+                tool_registry.register_tool(builtin_contract)
+
+            async def _registry_tool_runner(tool_name: str, args: dict[str, object], ctx):
+                #//- điều phối thực thi tool qua ToolRegistry cô lập đúng phạm vi project/tenant
+                return await tool_registry.execute(tool_name, args, ctx)
             memory = RedisShortTermMemory(
                 redis_client=redis_client,
                 max_history_messages=app_settings.max_history_messages,
@@ -109,7 +119,8 @@ def _build_lifespan(app_settings: Settings):
             app.state.trace_snapshot_store = trace_snapshot_store
             app.state.feedback_store = feedback_store
             app.state.approval_store = approval_store
-            app.state.hitl_tool_runner = None
+            app.state.tool_registry = tool_registry
+            app.state.hitl_tool_runner = _registry_tool_runner
             app.state.pipeline = ExecutionPipeline(
                 registry=registry,
                 llm_gateway=llm_gateway,
@@ -118,6 +129,8 @@ def _build_lifespan(app_settings: Settings):
                 memory_provider=memory,
                 usage_recorder=usage_store,
                 trace_snapshot_store=trace_snapshot_store,
+                tool_runner=_registry_tool_runner,
+                approval_store=approval_store,
             )
         else:
             app.state.redis = None

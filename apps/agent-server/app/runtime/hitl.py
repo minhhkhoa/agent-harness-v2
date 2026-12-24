@@ -72,6 +72,8 @@ def build_pending_approval(
         tenant_id=ctx.tenant_id,
         session_id=ctx.session_id,
         trace_id=trace_id or ctx.session_id,
+        user_id=ctx.user_id,
+        staff_id=ctx.staff_id,
         agent_id=agent_id,
         tool_name=tool_name,
         tool_arguments=dict(tool_arguments),
@@ -238,11 +240,13 @@ async def resolve_hitl_decision(
             decided_by=approval.decided_by,
         )
 
-    #//- dựng lại đúng ExecutionContext theo bản ghi đã lưu (chỉ chạy đúng tool_name + tool_arguments đã duyệt)
+    #//- dựng lại đúng ExecutionContext theo bản ghi đã lưu (chỉ chạy đúng tool_name + tool_arguments đã duyệt, không lưu token/secret)
     ctx = ExecutionContext(
         project_code=approval.project_code,
         tenant_id=approval.tenant_id,
         session_id=approval.session_id,
+        user_id=approval.user_id,
+        staff_id=approval.staff_id,
     )
     try:
         result = await tool_runner(approval.tool_name, approval.tool_arguments, ctx)

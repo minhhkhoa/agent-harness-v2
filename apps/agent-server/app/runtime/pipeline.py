@@ -25,7 +25,12 @@ from app.observability.trace import (
     format_step_info,
 )
 from app.prompts.builder import PromptBuilder
+from app.routing.schemas import RoutingDecision
 from app.routing.tool_filter import DynamicToolFilter
+from app.runtime.graph_builder import KnowledgeRetrieverFn, build_agent_graph
+from app.runtime.graph_schemas import AgentGraphState, PendingApproval, StructuredHandoff
+from app.runtime.handoff import compress_tool_output
+from app.runtime.hitl import RedisApprovalStore, ToolRunnerFn, make_hitl_tool_runner
 from app.runtime.schemas import (
     ChatMessage,
     ChatRequest,
@@ -33,8 +38,9 @@ from app.runtime.schemas import (
     StreamEvent,
     UsageSummaryDTO,
 )
+from app.runtime.target_resolver import resolve_target
 from app.tools.builtin.executor import get_builtin_tool_contracts
-from app.tools.contract import ToolContract
+from app.tools.contract import ToolContract, ToolResult
 
 #//- dấu câu kết thúc cụm để gom text trước khi làm sạch voice tts (tránh mất khoảng trắng từng token)
 _VOICE_BOUNDARY_CHARS = (".", "!", "?", ";", ":", "\n")
@@ -72,6 +78,63 @@ class _VoiceSentenceBuffer:
         return cleaned
 
 
+class _UsageCollectingGateway:
+    #//- bọc llm gateway trong phạm vi 1 lượt chạy để cộng dồn token của supervisor và mọi worker
+    def __init__(self, inner: LLMGateway) -> None:
+        self._inner = inner
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.total_tokens = 0
+        self.cached_tokens = 0
+        self.llm_calls = 0
+        self.model = ""
+        self.tier_name = ""
+        self.model_breakdown: dict[str, int] = {}
+
+    async def invoke(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        context: ExecutionContext,
+        feature: str = "default",
+    ) -> Any:
+        #//- gọi gateway gốc và cộng dồn số liệu token sau mỗi lần invoke
+        res = await self._inner.invoke(messages, tools=tools, context=context, feature=feature)
+        call_total = res.total_tokens or (res.prompt_tokens + res.completion_tokens)
+        self.prompt_tokens += res.prompt_tokens
+        self.completion_tokens += res.completion_tokens
+        self.total_tokens += call_total
+        self.cached_tokens += res.cached_tokens
+        self.llm_calls += 1
+        if res.model:
+            self.model = res.model
+            self.model_breakdown[res.model] = self.model_breakdown.get(res.model, 0) + call_total
+        if res.tier_name:
+            self.tier_name = res.tier_name
+        return res
+
+    def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        context: ExecutionContext,
+        feature: str = "default",
+    ) -> Any:
+        #//- chuyển tiếp nguyên vẹn stream của gateway gốc
+        return self._inner.stream(messages, tools=tools, context=context, feature=feature)
+
+    def to_usage_summary(self) -> UsageSummaryDTO:
+        #//- xuất UsageSummaryDTO đã cộng dồn cho toàn bộ lượt chạy
+        return UsageSummaryDTO(
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.completion_tokens,
+            total_tokens=self.total_tokens,
+            cached_tokens=self.cached_tokens,
+            llm_calls=self.llm_calls,
+            model_breakdown=dict(self.model_breakdown),
+        )
+
+
 class ExecutionPipeline:
     #//- điều phối toàn bộ luồng thực thi từ context -> rbac -> prompt -> llm -> redact -> trace
     def __init__(
@@ -84,6 +147,9 @@ class ExecutionPipeline:
         usage_recorder: UsageRecorder | None = None,
         tool_filter: DynamicToolFilter | None = None,
         trace_snapshot_store: TraceSnapshotStore | None = None,
+        tool_runner: ToolRunnerFn | None = None,
+        approval_store: RedisApprovalStore | None = None,
+        knowledge_retriever: KnowledgeRetrieverFn | None = None,
     ) -> None:
         self._registry = registry
         self._llm_gateway = llm_gateway
@@ -93,6 +159,9 @@ class ExecutionPipeline:
         self._usage_recorder = usage_recorder
         self._tool_filter = tool_filter or DynamicToolFilter()
         self._trace_snapshot_store = trace_snapshot_store
+        self._tool_runner = tool_runner
+        self._approval_store = approval_store
+        self._knowledge_retriever = knowledge_retriever
 
     def build_context(self, req: ChatRequest) -> ExecutionContext:
         #//- dựng ExecutionContext bất biến từ request đầu vào
@@ -298,17 +367,13 @@ class ExecutionPipeline:
             bool(triggered),
         )
 
-    def _route_and_filter_tools(
+    def _merge_agent_tool_contracts(
         self,
         ctx: ExecutionContext,
         agent: AgentMetadata,
-        ecosystem: EcosystemResponse,
         tools_by_id: dict[str, ToolMetadata],
-        query: str,
-    ) -> TraceStep:
-        #//- lọc rbac tầng tool và phân loại intent động trên chính tập tool gắn cho agent
-        t0 = time.perf_counter()
-        #//- nạp mặc định 6 built-in tools trước, sau đó phủ tool của agent trên redis (trùng tên thì redis thắng)
+    ) -> dict[str, ToolContract]:
+        #//- nạp mặc định các built-in tools rồi phủ tool của agent trên redis (trùng tên thì redis thắng)
         merged_by_name: dict[str, ToolContract] = {
             contract.name: contract for contract in get_builtin_tool_contracts()
         }
@@ -316,6 +381,123 @@ class ExecutionPipeline:
             if tid in tools_by_id:
                 contract = ToolContract.from_metadata(tools_by_id[tid], project_code=ctx.project_code)
                 merged_by_name[contract.name] = contract
+        return merged_by_name
+
+    def _default_tool_runner(self) -> ToolRunnerFn:
+        #//- trả về tool_runner đã inject hoặc runner an toàn báo chưa gắn executor
+        if self._tool_runner is not None:
+            return self._tool_runner
+
+        async def _missing_runner(
+            tool_name: str,
+            _args: dict[str, Any],
+            _ctx: ExecutionContext,
+        ) -> ToolResult:
+            return ToolResult(
+                ok=False,
+                tool_name=tool_name,
+                error=f"tool runner is not configured for '{tool_name}'",
+                error_kind="execution_error",
+            )
+
+        return _missing_runner
+
+    async def _run_db_worker(
+        self,
+        *,
+        gateway: LLMGateway,
+        base_tool_runner: ToolRunnerFn,
+        tools_by_id: dict[str, ToolMetadata],
+        target_agent: AgentMetadata,
+        task: str,
+        approved_tools: list[str],
+        run_ctx: ExecutionContext,
+        llm_holder: dict[str, Any],
+    ) -> StructuredHandoff:
+        #//- thực thi 1 db worker cô lập dùng chung cho cả run_sync và run_stream (bọc sẵn chốt hitl)
+        worker_tools = self._merge_agent_tool_contracts(run_ctx, target_agent, tools_by_id)
+        captured: list[PendingApproval] = []
+        hitl_runner = make_hitl_tool_runner(
+            base_tool_runner,
+            tools_by_name=worker_tools,
+            approval_store=self._approval_store,
+            trace_id=run_ctx.trace_id,
+            agent_id=target_agent.id,
+            captured_approvals=captured,
+        )
+        worker_prompt = self._prompt_builder.from_agent_and_context(target_agent, run_ctx)
+        selected_schemas = [
+            {
+                "type": "function",
+                "function": {
+                    "name": worker_tools[name].name,
+                    "description": worker_tools[name].description,
+                    "parameters": worker_tools[name].input_schema,
+                },
+            }
+            for name in approved_tools
+            if name in worker_tools
+        ]
+        llm_out = await gateway.invoke(
+            [
+                {"role": "system", "content": worker_prompt},
+                {"role": "user", "content": task},
+            ],
+            tools=selected_schemas or None,
+            context=run_ctx,
+            feature=f"worker:{target_agent.id}",
+        )
+        llm_holder["res"] = llm_out
+        if not llm_out.tool_calls:
+            return StructuredHandoff(
+                from_agent="supervisor",
+                to_agent=target_agent.id,
+                task=task,
+                result_summary=compress_tool_output(llm_out.content, max_chars=2000),
+                status="success",
+                selected_tools=approved_tools,
+            )
+        tc = llm_out.tool_calls[0]
+        tool_res = await hitl_runner(tc.name, tc.arguments, run_ctx)
+        if captured:
+            return StructuredHandoff(
+                from_agent="supervisor",
+                to_agent=target_agent.id,
+                task=task,
+                status="pending_approval",
+                selected_tools=[tc.name],
+                error=tool_res.error,
+                metadata={"pending_approval": captured[-1].model_dump()},
+            )
+        if not tool_res.ok:
+            return StructuredHandoff(
+                from_agent="supervisor",
+                to_agent=target_agent.id,
+                task=task,
+                status="error",
+                selected_tools=[tc.name],
+                error=compress_tool_output(tool_res.error or tool_res.error_kind, max_chars=500),
+            )
+        return StructuredHandoff(
+            from_agent="supervisor",
+            to_agent=target_agent.id,
+            task=task,
+            result_summary=compress_tool_output(tool_res.output, max_chars=2000),
+            status="success",
+            selected_tools=[tc.name],
+        )
+
+    def _route_and_filter_tools(
+        self,
+        ctx: ExecutionContext,
+        agent: AgentMetadata,
+        ecosystem: EcosystemResponse,
+        tools_by_id: dict[str, ToolMetadata],
+        query: str,
+    ) -> tuple[TraceStep, RoutingDecision, dict[str, ToolContract]]:
+        #//- lọc rbac tầng tool và phân loại intent động trên chính tập tool gắn cho agent
+        t0 = time.perf_counter()
+        merged_by_name = self._merge_agent_tool_contracts(ctx, agent, tools_by_id)
         agent_contracts = list(merged_by_name.values())
         decision, filter_result = self._tool_filter.filter(
             query,
@@ -354,7 +536,7 @@ class ExecutionPipeline:
             decision.active_clauses,
             decision.detected_entities,
         )
-        return self._make_step(
+        step = self._make_step(
             "intent_routing",
             tools_by_id,
             "completed",
@@ -375,6 +557,7 @@ class ExecutionPipeline:
                 "router_latency_ms": decision.latency_ms,
             },
         )
+        return step, decision, merged_by_name
 
     async def _record_trace(
         self,
@@ -435,7 +618,17 @@ class ExecutionPipeline:
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
-            steps.append(self._route_and_filter_tools(ctx, agent, eco, tools_by_id, req.message))
+            routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
+                ctx, agent, eco, tools_by_id, req.message
+            )
+            steps.append(routing_step)
+            accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
+            target_resolution = resolve_target(
+                accessible_agents=accessible_agents,
+                requested_agent_id=req.agent_id,
+                routing_decision=routing_decision,
+                default_agent_id=agent.id,
+            )
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
@@ -455,9 +648,76 @@ class ExecutionPipeline:
             gateway = self._require_llm_gateway()
             self._log_llm_request(ctx, mode, llm_messages)
             t2 = time.perf_counter()
-            llm_res = await gateway.invoke(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}")
-            raw_reply = strip_thinking_tags(llm_res.content)
+
+            #//- bọc gateway để cộng dồn token của toàn bộ supervisor + virtual/db worker trong lượt chạy
+            meter = _UsageCollectingGateway(gateway)
+            base_tool_runner = self._default_tool_runner()
+
+            async def _direct_agent_runner(
+                target_agent: AgentMetadata,
+                _state: AgentGraphState,
+                run_ctx: ExecutionContext,
+            ) -> str:
+                llm_out = await meter.invoke(
+                    llm_messages,
+                    tools=None,
+                    context=run_ctx,
+                    feature=f"agent:{target_agent.id}",
+                )
+                return llm_out.content
+
+            async def _db_worker_runner(
+                target_agent: AgentMetadata,
+                task: str,
+                approved_tools: list[str],
+                run_ctx: ExecutionContext,
+            ) -> StructuredHandoff:
+                #//- tái sử dụng helper _run_db_worker để giữ 1 nguồn chân lý duy nhất
+                return await self._run_db_worker(
+                    gateway=meter,
+                    base_tool_runner=base_tool_runner,
+                    tools_by_id=tools_by_id,
+                    target_agent=target_agent,
+                    task=task,
+                    approved_tools=approved_tools,
+                    run_ctx=run_ctx,
+                    llm_holder={},
+                )
+
+            graph = build_agent_graph(
+                ctx=ctx,
+                llm_gateway=meter,
+                accessible_agents=accessible_agents,
+                target_resolution=target_resolution,
+                tool_runner=base_tool_runner,
+                direct_agent_runner=_direct_agent_runner,
+                db_worker_runner=_db_worker_runner,
+                knowledge_retriever=self._knowledge_retriever,
+                role_policy=eco.role_policy,
+                tools_by_name=merged_tools,
+                approval_store=self._approval_store,
+                trace_id=ctx.trace_id,
+            )
+            graph_out = await graph.ainvoke(
+                {
+                    "messages": llm_messages,
+                    "user_message": req.message,
+                    "routing_decision": routing_decision,
+                    "target_resolution": target_resolution,
+                    "handoffs": [],
+                }
+            )
+            raw_reply = strip_thinking_tags(str(graph_out.get("final_reply") or ""))
             reply = clean_voice_stream_seg(raw_reply) if ctx.channel == "voice" else raw_reply.strip()
+            prompt_tokens = meter.prompt_tokens
+            completion_tokens = meter.completion_tokens
+            total_tokens = meter.total_tokens
+            cached_tokens = meter.cached_tokens
+            model_name = meter.model
+            tier_name = meter.tier_name
+            handoffs = list(graph_out.get("handoffs") or [])
+            pending_approval = graph_out.get("pending_approval")
+
             #//- không để lỗi ghi redis phụ làm hỏng kết quả chat đã hoàn tất
             try:
                 await self._persist_turn(ctx, req, reply)
@@ -474,7 +734,13 @@ class ExecutionPipeline:
                     tools_by_id,
                     "completed",
                     (time.perf_counter() - t2) * 1000,
-                    {"model": llm_res.model, "tier": llm_res.tier_name},
+                    {
+                        "model": model_name,
+                        "tier": tier_name,
+                        "graph_mode": target_resolution.mode,
+                        "handoff_count": len(handoffs),
+                        "pending_approval_id": pending_approval.approval_id if pending_approval else None,
+                    },
                 )
             )
 
@@ -482,31 +748,24 @@ class ExecutionPipeline:
             self._log_llm_usage(
                 ctx=ctx,
                 mode=mode,
-                model=llm_res.model,
-                tier_name=llm_res.tier_name,
-                prompt_tokens=llm_res.prompt_tokens,
-                completion_tokens=llm_res.completion_tokens,
-                total_tokens=llm_res.total_tokens,
-                cached_tokens=llm_res.cached_tokens,
+                model=model_name,
+                tier_name=tier_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cached_tokens=cached_tokens,
                 latency_ms=total_ms,
             )
-            usage = UsageSummaryDTO(
-                prompt_tokens=llm_res.prompt_tokens,
-                completion_tokens=llm_res.completion_tokens,
-                total_tokens=llm_res.total_tokens,
-                cached_tokens=llm_res.cached_tokens,
-                llm_calls=1,
-                model_breakdown={llm_res.model: llm_res.total_tokens} if llm_res.model else {},
-            )
+            usage = meter.to_usage_summary()
             if self._usage_recorder is not None:
                 try:
                     await self._usage_recorder.record(
                         ctx=ctx,
-                        model=llm_res.model,
-                        prompt_tokens=llm_res.prompt_tokens,
-                        completion_tokens=llm_res.completion_tokens,
-                        total_tokens=llm_res.total_tokens,
-                        cached_tokens=llm_res.cached_tokens,
+                        model=model_name,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        cached_tokens=cached_tokens,
                         feature=f"agent:{agent.id}",
                     )
                 except Exception:
@@ -530,9 +789,9 @@ class ExecutionPipeline:
                     status="completed",
                     user_message=req.message[:500],
                     reply_preview=reply[:500],
-                    model=llm_res.model,
-                    tier_name=llm_res.tier_name,
-                    total_tokens=llm_res.total_tokens,
+                    model=model_name,
+                    tier_name=tier_name,
+                    total_tokens=total_tokens,
                     latency_ms=total_ms,
                     steps=steps,
                 ),
@@ -545,8 +804,8 @@ class ExecutionPipeline:
                 project_code=ctx.project_code,
                 tenant_id=ctx.tenant_id,
                 agent_id=agent.id,
-                model=llm_res.model,
-                tier_name=llm_res.tier_name,
+                model=model_name,
+                tier_name=tier_name,
                 usage=usage,
                 steps=steps,
             )
@@ -613,7 +872,17 @@ class ExecutionPipeline:
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
-            steps.append(self._route_and_filter_tools(ctx, agent, eco, tools_by_id, req.message))
+            routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
+                ctx, agent, eco, tools_by_id, req.message
+            )
+            steps.append(routing_step)
+            accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
+            target_resolution = resolve_target(
+                accessible_agents=accessible_agents,
+                requested_agent_id=req.agent_id,
+                routing_decision=routing_decision,
+                default_agent_id=agent.id,
+            )
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
@@ -690,27 +959,105 @@ class ExecutionPipeline:
         completion_tokens = 0
         total_tokens = 0
         cached_tokens = 0
+        model_breakdown: dict[str, int] = {}
+        llm_calls = 1
         t2 = time.perf_counter()
 
         try:
             self._log_llm_request(ctx, mode, llm_messages)
-            async for chunk in gateway.stream(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}"):
-                if chunk.model:
-                    model = chunk.model
-                if chunk.tier_name:
-                    tier_name = chunk.tier_name
-                if chunk.prompt_tokens or chunk.completion_tokens or chunk.total_tokens or chunk.cached_tokens:
-                    prompt_tokens = chunk.prompt_tokens
-                    completion_tokens = chunk.completion_tokens
-                    total_tokens = chunk.total_tokens or (prompt_tokens + completion_tokens)
-                    cached_tokens = chunk.cached_tokens
-                if chunk.delta:
-                    safe_text = redactor.feed(chunk.delta)
+            if target_resolution.mode == "virtual_team":
+                #//- nhánh multi-agent chạy qua cùng StateGraph và cộng dồn token supervisor + worker
+                meter = _UsageCollectingGateway(gateway)
+                base_tool_runner = self._default_tool_runner()
+
+                async def _unused_direct_runner(
+                    target_agent: AgentMetadata,
+                    _state: AgentGraphState,
+                    run_ctx: ExecutionContext,
+                ) -> str:
+                    llm_out = await meter.invoke(
+                        llm_messages,
+                        tools=None,
+                        context=run_ctx,
+                        feature=f"agent:{target_agent.id}",
+                    )
+                    return llm_out.content
+
+                async def _stream_db_worker_runner(
+                    target_agent: AgentMetadata,
+                    task: str,
+                    approved_tools: list[str],
+                    run_ctx: ExecutionContext,
+                ) -> StructuredHandoff:
+                    #//- tái sử dụng helper _run_db_worker để đồng nhất logic với run_sync
+                    return await self._run_db_worker(
+                        gateway=meter,
+                        base_tool_runner=base_tool_runner,
+                        tools_by_id=tools_by_id,
+                        target_agent=target_agent,
+                        task=task,
+                        approved_tools=approved_tools,
+                        run_ctx=run_ctx,
+                        llm_holder={},
+                    )
+
+                graph = build_agent_graph(
+                    ctx=ctx,
+                    llm_gateway=meter,
+                    accessible_agents=accessible_agents,
+                    target_resolution=target_resolution,
+                    tool_runner=base_tool_runner,
+                    direct_agent_runner=_unused_direct_runner,
+                    db_worker_runner=_stream_db_worker_runner,
+                    knowledge_retriever=self._knowledge_retriever,
+                    role_policy=eco.role_policy,
+                    tools_by_name=merged_tools,
+                    approval_store=self._approval_store,
+                    trace_id=ctx.trace_id,
+                )
+                graph_out = await graph.ainvoke(
+                    {
+                        "messages": llm_messages,
+                        "user_message": req.message,
+                        "routing_decision": routing_decision,
+                        "target_resolution": target_resolution,
+                        "handoffs": [],
+                    }
+                )
+                graph_reply = str(graph_out.get("final_reply") or "")
+                model = meter.model
+                tier_name = meter.tier_name
+                prompt_tokens = meter.prompt_tokens
+                completion_tokens = meter.completion_tokens
+                total_tokens = meter.total_tokens
+                cached_tokens = meter.cached_tokens
+                model_breakdown = dict(meter.model_breakdown)
+                llm_calls = meter.llm_calls
+                if graph_reply:
+                    safe_text = redactor.feed(graph_reply)
                     if voice_buf is not None:
                         safe_text = voice_buf.feed(safe_text)
                     if safe_text:
                         collected.append(safe_text)
                         yield StreamEvent(event="delta", data={"delta": safe_text})
+            else:
+                async for chunk in gateway.stream(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}"):
+                    if chunk.model:
+                        model = chunk.model
+                    if chunk.tier_name:
+                        tier_name = chunk.tier_name
+                    if chunk.prompt_tokens or chunk.completion_tokens or chunk.total_tokens or chunk.cached_tokens:
+                        prompt_tokens = chunk.prompt_tokens
+                        completion_tokens = chunk.completion_tokens
+                        total_tokens = chunk.total_tokens or (prompt_tokens + completion_tokens)
+                        cached_tokens = chunk.cached_tokens
+                    if chunk.delta:
+                        safe_text = redactor.feed(chunk.delta)
+                        if voice_buf is not None:
+                            safe_text = voice_buf.feed(safe_text)
+                        if safe_text:
+                            collected.append(safe_text)
+                            yield StreamEvent(event="delta", data={"delta": safe_text})
 
             tail = redactor.flush()
             if voice_buf is not None:
@@ -756,8 +1103,8 @@ class ExecutionPipeline:
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
                 cached_tokens=cached_tokens,
-                llm_calls=1,
-                model_breakdown={model: total_tokens} if model else {},
+                llm_calls=llm_calls,
+                model_breakdown=model_breakdown or ({model: total_tokens} if model else {}),
             )
             if self._usage_recorder is not None:
                 try:
