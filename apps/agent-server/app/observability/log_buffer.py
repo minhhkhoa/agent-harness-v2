@@ -50,11 +50,14 @@ class InMemoryLogBuffer:
         except asyncio.QueueFull:
             pass
 
-    def list_recent(self, limit: int = 200) -> list[LogEntry]:
-        #//- trả về tối đa limit dòng log gần nhất theo thứ tự thời gian tăng dần
+    def list_recent(self, limit: int = 200, session_id: str | None = None) -> list[LogEntry]:
+        #//- trả về tối đa limit dòng log gần nhất, hỗ trợ lọc theo session_id
         bounded = max(1, min(limit, self._max_lines))
+        sid_filter = session_id.strip().lower() if session_id and session_id.strip() else None
         with self._lock:
             items = list(self._entries)
+        if sid_filter:
+            items = [e for e in items if sid_filter in (e.message or "").lower()]
         return items[-bounded:]
 
     def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[LogEntry]]:

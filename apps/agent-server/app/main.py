@@ -34,6 +34,8 @@ from app.prompts.builder import PromptBuilder
 from app.runtime.hitl import RedisApprovalStore
 from app.runtime.pipeline import ExecutionPipeline
 from app.tools.builtin.executor import BuiltinToolExecutor, get_builtin_tool_contracts
+from app.tools.contract import ToolContract
+from app.tools.http_executor import HttpToolExecutor
 from app.tools.registry import ToolRegistry
 
 
@@ -86,11 +88,29 @@ def _build_lifespan(app_settings: Settings):
             )
             tool_registry = ToolRegistry()
             tool_registry.register_executor("builtin", BuiltinToolExecutor(http_client=http_pool))
+            http_tool_executor = HttpToolExecutor(http_client=http_pool, settings=app_settings)
+            tool_registry.register_executor("http", http_tool_executor)
             for builtin_contract in get_builtin_tool_contracts():
                 tool_registry.register_tool(builtin_contract)
 
             async def _registry_tool_runner(tool_name: str, args: dict[str, object], ctx):
-                #//- điều phối thực thi tool qua ToolRegistry cô lập đúng phạm vi project/tenant
+                #//- ưu tiên tra cứu tool động từ redis theo đúng phạm vi project/tenant rồi fallback builtin
+                eco = await registry.get_ecosystem(
+                    project_code=ctx.project_code,
+                    tenant_id=ctx.tenant_id,
+                )
+                matched = next(
+                    (
+                        t
+                        for t in eco.tools
+                        if t.is_active and (t.name == tool_name or t.id == tool_name)
+                    ),
+                    None,
+                )
+                if matched is not None:
+                    contract = ToolContract.from_metadata(matched, project_code=ctx.project_code)
+                    if contract.source == "http":
+                        return await http_tool_executor.execute(contract, args, ctx)
                 return await tool_registry.execute(tool_name, args, ctx)
             memory = RedisShortTermMemory(
                 redis_client=redis_client,

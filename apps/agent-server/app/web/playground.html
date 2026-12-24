@@ -167,31 +167,51 @@
       <section id="panelLogs" class="tab-panel">
         <div class="logs-toolbar">
           <div class="sub-tabs">
-            <button class="sub-tab active" id="subBtnTraces" onclick="switchLogsView('traces')">Traces &amp; Steps</button>
-            <button class="sub-tab" id="subBtnConsole" onclick="switchLogsView('console')">Console (SSE)</button>
+            <button class="sub-tab active" id="subBtnTraces" onclick="switchLogsView('traces')">Execution Trace</button>
+            <button class="sub-tab" id="subBtnAgents" onclick="switchLogsView('agents')">Agents &amp; Tools <span id="agentInvCount" class="tab-count">0</span></button>
+            <button class="sub-tab" id="subBtnConsole" onclick="switchLogsView('console')">Live Console</button>
             <button class="sub-tab" id="subBtnUsage" onclick="switchLogsView('usage')">Usage Analytics</button>
           </div>
-          <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
+          <div class="logs-toolbar-right">
+            <div class="session-filter-group">
+              <input id="sessionIdFilter" class="mono" style="width:195px;" placeholder="Lọc session_id..." onkeydown="if(event.key==='Enter') applySessionFilter()" />
+              <button class="btn btn-sm btn-primary" onclick="applySessionFilter()">Lọc phiên</button>
+              <button class="btn btn-sm btn-danger" id="clearSessionFilterBtn" style="display:none;" onclick="clearSessionFilter()">Hủy lọc</button>
+            </div>
+            <button class="btn btn-sm" onclick="copySelectedTrace()" title="Sao chép Trace JSON">Copy Trace</button>
             <button class="btn btn-sm" onclick="refreshCurrentLogsView()">Làm mới</button>
+            <button class="btn btn-sm btn-danger" onclick="clearAllLogs()" title="Xóa toàn bộ traces &amp; logs">Clear</button>
           </div>
+        </div>
+
+        <div id="sessionFilterBanner" class="session-banner" style="display:none;">
+          <div>
+            <span>Đang khóa lọc theo Session: </span>
+            <strong id="activeFilterSid" class="mono"></strong>
+          </div>
+          <button class="btn btn-sm btn-danger" onclick="clearSessionFilter()">Xem tất cả phiên</button>
         </div>
 
         <!-- sub-view: traces -->
         <div id="viewTraces" class="logs-view active">
           <div class="kpi-strip">
-            <div class="kpi-card"><div class="kpi-label">Traces</div><div class="kpi-val" id="kpiTotal">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">Lượt chat</div><div class="kpi-val" id="kpiTotal">0</div></div>
             <div class="kpi-card"><div class="kpi-label">Thành công</div><div class="kpi-val" style="color:#86efac;" id="kpiOk">0%</div></div>
             <div class="kpi-card"><div class="kpi-label">Avg Latency</div><div class="kpi-val" id="kpiLat">0 ms</div></div>
             <div class="kpi-card"><div class="kpi-label">Tổng Tokens</div><div class="kpi-val" id="kpiTok">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">Có Handoff</div><div class="kpi-val" style="color:#c4b5fd;" id="kpiHandoff">0</div></div>
+            <div class="kpi-card"><div class="kpi-label">Cảnh báo / Lỗi</div><div class="kpi-val" style="color:#fcd34d;" id="kpiWarn">0</div></div>
           </div>
           <div class="trace-split">
             <div class="trace-master">
               <div class="master-controls">
-                <input id="traceSearch" placeholder="Lọc trace_id, agent hoặc nội dung..." oninput="renderTraceList()" />
+                <input id="traceSearch" placeholder="Tìm tin nhắn, agent, trace_id..." oninput="renderTraceList()" />
                 <div class="filter-pills">
                   <button class="pill active" id="fltAll" onclick="setTraceFilter('all')">Tất cả</button>
-                  <button class="pill" id="fltOk" onclick="setTraceFilter('ok')">OK</button>
+                  <button class="pill" id="fltWarn" onclick="setTraceFilter('warnings')">Cảnh báo</button>
                   <button class="pill" id="fltErr" onclick="setTraceFilter('err')">Lỗi</button>
+                  <button class="pill" id="fltTools" onclick="setTraceFilter('tools')">Có Tool</button>
+                  <button class="pill" id="fltHandoff" onclick="setTraceFilter('handoff')">Có Handoff</button>
                 </div>
               </div>
               <div id="traceList" class="trace-list">
@@ -201,9 +221,25 @@
 
             <div class="trace-detail" id="traceDetailPane">
               <div class="empty-state" style="margin:auto;">
-                <h4>Chưa chọn trace</h4>
-                <p>Chọn 1 trace bên trái để xem Waterfall Timeline từng bước, Input/Output và Raw JSON.</p>
+                <h4>Chưa chọn lượt chat</h4>
+                <p>Chọn một lượt chat ở cột bên trái để xem Flow Pipeline, Execution Tree, Input/Output và Raw JSON.</p>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- sub-view: agents & tools inventory -->
+        <div id="viewAgents" class="logs-view">
+          <div class="agents-inv-wrap">
+            <div class="trace-controls">
+              <div style="font-weight:700;font-size:14px;">Danh sách Agent &amp; Công cụ được nạp trong phiên</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="toggleInvToolDescBtn" onclick="toggleInvToolDesc()">Hiện mô tả tool</button>
+                <input id="invToolSearch" style="width:230px;" placeholder="Lọc nhanh tên agent / tool..." oninput="renderAgentsInventoryTab()" />
+              </div>
+            </div>
+            <div id="agentsInvGrid" class="agents-inv-grid">
+              <div class="empty-state">Chưa có dữ liệu Agent Inventory cho phiên này. Hãy chọn 1 trace ở tab Execution Trace.</div>
             </div>
           </div>
         </div>
@@ -220,6 +256,8 @@
               </select>
               <input id="logSearch" style="min-width:220px;" placeholder="Lọc logger hoặc message..." oninput="renderConsoleLogs()" />
               <button class="btn btn-sm" id="streamLogBtn" onclick="toggleLogStream()">Bật SSE Live</button>
+              <button class="btn btn-sm active" id="autoScrollBtn" onclick="toggleConsoleAutoScroll()">Tự động cuộn: BẬT</button>
+              <button class="btn btn-sm" onclick="scrollConsoleBottom()">Cuộn xuống cuối</button>
               <button class="btn btn-sm btn-ghost" onclick="clearConsoleLogs()">Xóa màn hình</button>
             </div>
             <div id="rawLogs" class="console-body"></div>

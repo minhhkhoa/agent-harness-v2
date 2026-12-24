@@ -1,8 +1,17 @@
 #//- xây dựng dynamic stategraph bằng langgraph hỗ trợ direct_agent, lean supervisor, pre-rag node và anti-loop (slice 7.4)
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
+
+logger = logging.getLogger(__name__)
+
+
+def _preview(text: str | None, limit: int = 200) -> str:
+    #//- rút gọn chuỗi log trên 1 dòng để dễ đọc trên console sse và terminal
+    cleaned = str(text or "").replace("\r", "").replace("\n", " \\n ").strip()
+    return cleaned if len(cleaned) <= limit else f"{cleaned[:limit]}...(+{len(cleaned) - limit})"
 
 from app.core.context import ExecutionContext
 from app.core.schemas import AgentMetadata, RolePolicy
@@ -36,7 +45,7 @@ HANDOFF_TOOL_NAME = "handoff_to_agent"
 
 
 def _build_handoff_tool_schema(allowed_targets: list[str]) -> dict[str, Any]:
-    #//- tạo schema function calling duy nhất cho lean supervisor để chuyển giao sang đúng agent/worker
+    #//- tạo schema function calling gọn cho lean supervisor (không cho đoán tên tool để tránh bịa tool_not_found)
     return {
         "type": "function",
         "function": {
@@ -52,11 +61,6 @@ def _build_handoff_tool_schema(allowed_targets: list[str]) -> dict[str, Any]:
                     "task": {
                         "type": "string",
                         "description": "Mô tả ngắn gọn, rõ ràng nhiệm vụ cần chuyển giao.",
-                    },
-                    "selected_tools": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Danh sách tên tool tùy chọn cần dùng ở agent đích.",
                     },
                 },
                 "required": ["to_agent", "task"],
@@ -140,6 +144,7 @@ def build_agent_graph(
         #//- tự động nạp tri thức trước khi vào direct_agent hoặc supervisor (bỏ qua nếu skip_pre_rag=true)
         res = state.get("target_resolution") or target_resolution
         if res.skip_pre_rag or knowledge_retriever is None:
+            logger.info("[pre_rag] trace=%s skip=true reason=%s", trace_id or ctx.trace_id, "skip_flag" if res.skip_pre_rag else "no_retriever")
             return {"pre_rag_context": None}
         query = (state.get("user_message") or "").strip()
         if not query:
@@ -147,9 +152,11 @@ def build_agent_graph(
         try:
             rag_text = await knowledge_retriever(query, ctx)
             cleaned = rag_text.strip() if isinstance(rag_text, str) and rag_text.strip() else None
+            logger.info("[pre_rag] trace=%s skip=false loaded_chars=%d", trace_id or ctx.trace_id, len(cleaned or ""))
             return {"pre_rag_context": cleaned}
-        except Exception:
+        except Exception as exc:
             #//- lỗi pre-rag không được làm sập cả lượt chat
+            logger.warning("[pre_rag] trace=%s error=%s", trace_id or ctx.trace_id, exc)
             return {"pre_rag_context": None}
 
     def route_after_pre_rag(state: AgentGraphState) -> str:
@@ -167,6 +174,12 @@ def build_agent_graph(
                 "error": f"primary agent '{res.primary_agent_id}' not found",
                 "should_stop": True,
             }
+        logger.info(
+            "[direct_agent] trace=%s agent=%s input=%s",
+            trace_id or ctx.trace_id,
+            agent.id,
+            _preview(state.get("user_message")),
+        )
         try:
             reply = await direct_agent_runner(agent, state, ctx)
             return {
@@ -202,6 +215,13 @@ def build_agent_graph(
             {"role": "user", "content": user_message},
         ]
         tools = [_build_handoff_tool_schema(allowed_targets)] if allowed_targets else None
+        logger.info(
+            "[supervisor] trace=%s candidates=%s virtual_workers=%s input=%s",
+            trace_id or ctx.trace_id,
+            [a.id for a in candidate_agents],
+            virtual_workers,
+            _preview(user_message),
+        )
 
         try:
             resp = await llm_gateway.invoke(
@@ -220,6 +240,11 @@ def build_agent_graph(
 
         handoff_calls = [tc for tc in resp.tool_calls if tc.name == HANDOFF_TOOL_NAME]
         if not handoff_calls:
+            logger.info(
+                "[supervisor_decision] trace=%s action=direct_reply reply=%s",
+                trace_id or ctx.trace_id,
+                _preview(resp.content),
+            )
             return {
                 "final_reply": resp.content,
                 "should_stop": True,
@@ -236,6 +261,13 @@ def build_agent_graph(
             if isinstance(raw_selected_tools, list)
             else []
         )
+        logger.info(
+            "[supervisor_decision] trace=%s action=handoff to=%s selected_tools=%s task=%s",
+            trace_id or ctx.trace_id,
+            to_agent,
+            selected_tools,
+            _preview(task),
+        )
 
         validation = validate_handoff(
             ctx,
@@ -246,6 +278,13 @@ def build_agent_graph(
             tools_by_name=tools_by_name,
         )
         if not validation.allowed:
+            logger.info(
+                "[handoff_denied] trace=%s to=%s reason=%s denied_tools=%s",
+                trace_id or ctx.trace_id,
+                to_agent,
+                validation.reason,
+                validation.denied_tools,
+            )
             denied_handoff = StructuredHandoff(
                 from_agent="supervisor",
                 to_agent=to_agent or "unknown",
@@ -306,6 +345,15 @@ def build_agent_graph(
                 pending_approval = PendingApproval.model_validate(raw_pending)
 
         existing_handoffs.append(handoff)
+        logger.info(
+            "[handoff_result] trace=%s to=%s status=%s tools=%s error=%s summary=%s",
+            trace_id or ctx.trace_id,
+            handoff.to_agent,
+            handoff.status,
+            handoff.selected_tools,
+            _preview(handoff.error) if handoff.error else "-",
+            _preview(handoff.result_summary),
+        )
         #//- termination rule: worker trả kết quả (thành công, lỗi 500 hoặc pending_approval) đều dừng lượt
         return {
             "handoffs": existing_handoffs,

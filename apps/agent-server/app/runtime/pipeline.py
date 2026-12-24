@@ -1,15 +1,16 @@
 #//- lõi thực thi duy nhất dùng chung cho sync chat, sse stream và openai-compatible api
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from app.analytics.usage_store import UsageRecorder
-from app.authz.rbac import authorize_agent, filter_allowed_agents
+from app.authz.rbac import authorize_agent, authorize_tool_decision, filter_allowed_agents
 from app.core.context import ExecutionContext
 from app.core.errors import ConfigError, ForbiddenError, NotFoundError
 from app.core.registry import RedisRegistry
-from app.core.schemas import AgentMetadata, EcosystemResponse, ToolMetadata
+from app.core.schemas import AgentMetadata, EcosystemResponse, RolePolicy, ToolMetadata
 from app.feedback.schemas import TraceSnapshotStore, build_trace_snapshot
 from app.llm.contract import LLMGateway
 from app.memory.contract import MemoryMessage, MemoryProvider
@@ -90,6 +91,7 @@ class _UsageCollectingGateway:
         self.model = ""
         self.tier_name = ""
         self.model_breakdown: dict[str, int] = {}
+        self.calls: list[dict[str, Any]] = []
 
     async def invoke(
         self,
@@ -98,8 +100,10 @@ class _UsageCollectingGateway:
         context: ExecutionContext,
         feature: str = "default",
     ) -> Any:
-        #//- gọi gateway gốc và cộng dồn số liệu token sau mỗi lần invoke
+        #//- gọi gateway gốc, cộng dồn token và lưu chi tiết từng lượt invoke cho tab logs
+        t0 = time.perf_counter()
         res = await self._inner.invoke(messages, tools=tools, context=context, feature=feature)
+        duration_ms = round((time.perf_counter() - t0) * 1000, 1)
         call_total = res.total_tokens or (res.prompt_tokens + res.completion_tokens)
         self.prompt_tokens += res.prompt_tokens
         self.completion_tokens += res.completion_tokens
@@ -111,6 +115,43 @@ class _UsageCollectingGateway:
             self.model_breakdown[res.model] = self.model_breakdown.get(res.model, 0) + call_total
         if res.tier_name:
             self.tier_name = res.tier_name
+        tool_names = [
+            str((t.get("function") or {}).get("name") or "")
+            for t in (tools or [])
+            if isinstance(t, dict)
+        ]
+        self.calls.append(
+            {
+                "call_index": self.llm_calls,
+                "caller": feature or "default",
+                "model": res.model or "",
+                "tier_name": res.tier_name or "",
+                "mode": "invoke",
+                "input_tokens": res.prompt_tokens,
+                "output_tokens": res.completion_tokens,
+                "cached_tokens": res.cached_tokens,
+                "total_tokens": call_total,
+                "duration_ms": duration_ms,
+                "input_summary": {
+                    "messages_count": len(messages),
+                    "tools": [n for n in tool_names if n],
+                    "messages": [
+                        {
+                            "role": str(m.get("role") or ""),
+                            "content": str(m.get("content") or "")[:600],
+                        }
+                        for m in messages[-6:]
+                    ],
+                },
+                "output_summary": {
+                    "text": (res.content or "")[:800],
+                    "tool_calls": [
+                        {"name": tc.name, "arguments": tc.arguments}
+                        for tc in (res.tool_calls or [])
+                    ],
+                },
+            }
+        )
         return res
 
     def stream(
@@ -383,6 +424,35 @@ class ExecutionPipeline:
                 merged_by_name[contract.name] = contract
         return merged_by_name
 
+    def _build_agent_inventory(
+        self,
+        ctx: ExecutionContext,
+        accessible_agents: list[AgentMetadata],
+        tools_by_id: dict[str, ToolMetadata],
+    ) -> list[dict[str, Any]]:
+        #//- xuất danh sách agent và công cụ được nạp trong phiên để hiển thị ở tab agents & tools trên /logs
+        inventory: list[dict[str, Any]] = []
+        for ag in accessible_agents:
+            contracts = self._merge_agent_tool_contracts(ctx, ag, tools_by_id)
+            inventory.append(
+                {
+                    "id": ag.id,
+                    "name": ag.name or ag.id,
+                    "description": ag.description or "",
+                    "is_active": ag.is_active,
+                    "tools": [
+                        {
+                            "name": c.name,
+                            "description": c.description or "",
+                            "access_level": c.access_level,
+                            "source": c.source,
+                        }
+                        for c in contracts.values()
+                    ],
+                }
+            )
+        return inventory
+
     def _default_tool_runner(self) -> ToolRunnerFn:
         #//- trả về tool_runner đã inject hoặc runner an toàn báo chưa gắn executor
         if self._tool_runner is not None:
@@ -413,9 +483,27 @@ class ExecutionPipeline:
         approved_tools: list[str],
         run_ctx: ExecutionContext,
         llm_holder: dict[str, Any],
+        role_policy: RolePolicy | None = None,
     ) -> StructuredHandoff:
         #//- thực thi 1 db worker cô lập dùng chung cho cả run_sync và run_stream (bọc sẵn chốt hitl)
         worker_tools = self._merge_agent_tool_contracts(run_ctx, target_agent, tools_by_id)
+        #//- nếu lean supervisor không chỉ định selected_tools thì lọc động theo intent/bm25 + rbac đúng trên tập tool của agent đích
+        effective_tool_names: list[str]
+        if approved_tools:
+            effective_tool_names = [name for name in approved_tools if name in worker_tools]
+        else:
+            _worker_decision, worker_filter = self._tool_filter.filter(
+                task,
+                ctx=run_ctx,
+                tools=list(worker_tools.values()),
+                role_policy=role_policy,
+            )
+            effective_tool_names = [
+                name
+                for name in worker_filter.selected_tools
+                if name in worker_tools
+                and authorize_tool_decision(run_ctx, worker_tools[name], role_policy).allowed
+            ]
         captured: list[PendingApproval] = []
         hitl_runner = make_hitl_tool_runner(
             base_tool_runner,
@@ -435,31 +523,78 @@ class ExecutionPipeline:
                     "parameters": worker_tools[name].input_schema,
                 },
             }
-            for name in approved_tools
-            if name in worker_tools
+            for name in effective_tool_names
+        ]
+        logger.info(
+            "[db_worker_start] trace=%s agent=%s allowed_tools=%s task=%s",
+            run_ctx.trace_id,
+            target_agent.id,
+            effective_tool_names,
+            task[:200],
+        )
+        base_msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": worker_prompt},
+            {"role": "user", "content": task},
         ]
         llm_out = await gateway.invoke(
-            [
-                {"role": "system", "content": worker_prompt},
-                {"role": "user", "content": task},
-            ],
+            base_msgs,
             tools=selected_schemas or None,
             context=run_ctx,
             feature=f"worker:{target_agent.id}",
         )
         llm_holder["res"] = llm_out
         if not llm_out.tool_calls:
+            logger.info(
+                "[db_worker_reply] trace=%s agent=%s tool_called=none reply=%s",
+                run_ctx.trace_id,
+                target_agent.id,
+                llm_out.content[:200].replace("\n", " "),
+            )
             return StructuredHandoff(
                 from_agent="supervisor",
                 to_agent=target_agent.id,
                 task=task,
                 result_summary=compress_tool_output(llm_out.content, max_chars=2000),
                 status="success",
-                selected_tools=approved_tools,
+                selected_tools=effective_tool_names,
             )
         tc = llm_out.tool_calls[0]
+        #//- chặn thêm 1 lớp nếu llm tự bịa tên tool ngoài danh sách rbac đã cấp
+        if tc.name not in effective_tool_names:
+            logger.warning(
+                "[tool_denied] trace=%s agent=%s tool=%s reason=not_in_effective_tools",
+                run_ctx.trace_id,
+                target_agent.id,
+                tc.name,
+            )
+            return StructuredHandoff(
+                from_agent="supervisor",
+                to_agent=target_agent.id,
+                task=task,
+                status="denied",
+                selected_tools=[tc.name],
+                error=f"tool '{tc.name}' is not allowed for current role",
+            )
+        logger.info(
+            "[tool_call] trace=%s agent=%s tool=%s args=%s",
+            run_ctx.trace_id,
+            target_agent.id,
+            tc.name,
+            tc.arguments,
+        )
+        t_tool = time.perf_counter()
         tool_res = await hitl_runner(tc.name, tc.arguments, run_ctx)
+        tool_ms = (time.perf_counter() - t_tool) * 1000
         if captured:
+            pending = captured[-1]
+            logger.info(
+                "[hitl_pause] trace=%s agent=%s tool=%s approval_id=%s args=%s",
+                run_ctx.trace_id,
+                target_agent.id,
+                tc.name,
+                pending.approval_id,
+                pending.tool_arguments,
+            )
             return StructuredHandoff(
                 from_agent="supervisor",
                 to_agent=target_agent.id,
@@ -467,9 +602,17 @@ class ExecutionPipeline:
                 status="pending_approval",
                 selected_tools=[tc.name],
                 error=tool_res.error,
-                metadata={"pending_approval": captured[-1].model_dump()},
+                metadata={"pending_approval": pending.model_dump()},
             )
         if not tool_res.ok:
+            logger.warning(
+                "[tool_result] trace=%s agent=%s tool=%s ok=false latency=%.1fms error=%s",
+                run_ctx.trace_id,
+                target_agent.id,
+                tc.name,
+                tool_ms,
+                tool_res.error or tool_res.error_kind,
+            )
             return StructuredHandoff(
                 from_agent="supervisor",
                 to_agent=target_agent.id,
@@ -478,11 +621,53 @@ class ExecutionPipeline:
                 selected_tools=[tc.name],
                 error=compress_tool_output(tool_res.error or tool_res.error_kind, max_chars=500),
             )
+        compressed = compress_tool_output(tool_res.output, max_chars=2000)
+        logger.info(
+            "[tool_result] trace=%s agent=%s tool=%s ok=true latency=%.1fms output=%s",
+            run_ctx.trace_id,
+            target_agent.id,
+            tc.name,
+            tool_ms,
+            compressed[:300],
+        )
+        #//- gọi llm tổng hợp 1 lần cuối từ kết quả tool thật để trả lời tự nhiên cho người dùng
+        synth_msgs = list(base_msgs)
+        synth_msgs.append(
+            {
+                "role": "assistant",
+                "content": llm_out.content or "",
+                "tool_calls": [
+                    {
+                        "id": tc.id or f"call_{tc.name}",
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                        },
+                    }
+                ],
+            }
+        )
+        synth_msgs.append(
+            {
+                "role": "tool",
+                "tool_call_id": tc.id or f"call_{tc.name}",
+                "name": tc.name,
+                "content": compressed,
+            }
+        )
+        synth_out = await gateway.invoke(
+            synth_msgs,
+            tools=None,
+            context=run_ctx,
+            feature=f"worker:{target_agent.id}",
+        )
+        llm_holder["res"] = synth_out
         return StructuredHandoff(
             from_agent="supervisor",
             to_agent=target_agent.id,
             task=task,
-            result_summary=compress_tool_output(tool_res.output, max_chars=2000),
+            result_summary=compress_tool_output(synth_out.content or compressed, max_chars=2000),
             status="success",
             selected_tools=[tc.name],
         )
@@ -580,6 +765,19 @@ class ExecutionPipeline:
                 record.trace_id,
             )
 
+    def _summarize_handoffs(self, handoffs: list[StructuredHandoff]) -> list[dict[str, Any]]:
+        #//- rút gọn danh sách handoff để hiển thị rõ trên trace và playground/logs
+        return [
+            {
+                "from_agent": h.from_agent,
+                "to_agent": h.to_agent,
+                "status": h.status,
+                "selected_tools": list(h.selected_tools),
+                "error": h.error,
+            }
+            for h in handoffs
+        ]
+
     def _make_step(
         self,
         step_name: str,
@@ -652,12 +850,43 @@ class ExecutionPipeline:
             #//- bọc gateway để cộng dồn token của toàn bộ supervisor + virtual/db worker trong lượt chạy
             meter = _UsageCollectingGateway(gateway)
             base_tool_runner = self._default_tool_runner()
+            direct_selected_tools = list(routing_step.metadata.get("selected_tools") or [])
+            direct_handoffs_holder: list[StructuredHandoff] = []
+            direct_pending_holder: list[PendingApproval] = []
 
             async def _direct_agent_runner(
                 target_agent: AgentMetadata,
                 _state: AgentGraphState,
                 run_ctx: ExecutionContext,
             ) -> str:
+                #//- tái sử dụng _run_db_worker khi direct_agent có tool khớp đã lọc qua intent/bm25 + rbac
+                if self._tool_runner is not None and direct_selected_tools:
+                    handoff = await self._run_db_worker(
+                        gateway=meter,
+                        base_tool_runner=base_tool_runner,
+                        tools_by_id=tools_by_id,
+                        target_agent=target_agent,
+                        task=req.message,
+                        approved_tools=direct_selected_tools,
+                        run_ctx=run_ctx,
+                        llm_holder={},
+                        role_policy=eco.role_policy,
+                    )
+                    direct_handoffs_holder.append(handoff)
+                    if handoff.status == "pending_approval":
+                        raw_p = handoff.metadata.get("pending_approval")
+                        if isinstance(raw_p, dict):
+                            p = PendingApproval.model_validate(raw_p)
+                            direct_pending_holder.append(p)
+                            return (
+                                f"Thao tác '{p.tool_name}' tại '{target_agent.id}' đang chờ phê duyệt "
+                                f"(approval_id={p.approval_id})."
+                            )
+                    if handoff.status == "error":
+                        return f"Không thể hoàn tất yêu cầu: {handoff.error or 'lỗi xử lý'}."
+                    if handoff.status == "denied":
+                        return f"Không đủ quyền thực hiện thao tác: {handoff.error or 'denied'}."
+                    return handoff.result_summary
                 llm_out = await meter.invoke(
                     llm_messages,
                     tools=None,
@@ -682,6 +911,7 @@ class ExecutionPipeline:
                     approved_tools=approved_tools,
                     run_ctx=run_ctx,
                     llm_holder={},
+                    role_policy=eco.role_policy,
                 )
 
             graph = build_agent_graph(
@@ -715,8 +945,10 @@ class ExecutionPipeline:
             cached_tokens = meter.cached_tokens
             model_name = meter.model
             tier_name = meter.tier_name
-            handoffs = list(graph_out.get("handoffs") or [])
-            pending_approval = graph_out.get("pending_approval")
+            handoffs = list(graph_out.get("handoffs") or []) or direct_handoffs_holder
+            pending_approval = graph_out.get("pending_approval") or (
+                direct_pending_holder[-1] if direct_pending_holder else None
+            )
 
             #//- không để lỗi ghi redis phụ làm hỏng kết quả chat đã hoàn tất
             try:
@@ -739,6 +971,7 @@ class ExecutionPipeline:
                         "tier": tier_name,
                         "graph_mode": target_resolution.mode,
                         "handoff_count": len(handoffs),
+                        "handoffs": self._summarize_handoffs(handoffs),
                         "pending_approval_id": pending_approval.approval_id if pending_approval else None,
                     },
                 )
@@ -791,9 +1024,18 @@ class ExecutionPipeline:
                     reply_preview=reply[:500],
                     model=model_name,
                     tier_name=tier_name,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                     total_tokens=total_tokens,
+                    llm_calls=usage.llm_calls,
+                    handoff_count=len(handoffs),
+                    tool_calls_count=sum(len(h.selected_tools) for h in handoffs),
+                    has_warning=bool(pending_approval or any(h.status in ("error", "denied", "pending_approval") for h in handoffs)),
                     latency_ms=total_ms,
                     steps=steps,
+                    llm_calls_detail=list(meter.calls),
+                    agent_inventory=self._build_agent_inventory(ctx, accessible_agents, tools_by_id),
                 ),
                 full_reply=reply,
             )
@@ -961,10 +1203,14 @@ class ExecutionPipeline:
         cached_tokens = 0
         model_breakdown: dict[str, int] = {}
         llm_calls = 1
+        stream_llm_calls_detail: list[dict[str, Any]] = []
+        stream_handoffs: list[StructuredHandoff] = []
+        stream_pending_approval: PendingApproval | None = None
         t2 = time.perf_counter()
 
         try:
             self._log_llm_request(ctx, mode, llm_messages)
+            direct_selected_tools = list(routing_step.metadata.get("selected_tools") or [])
             if target_resolution.mode == "virtual_team":
                 #//- nhánh multi-agent chạy qua cùng StateGraph và cộng dồn token supervisor + worker
                 meter = _UsageCollectingGateway(gateway)
@@ -999,6 +1245,7 @@ class ExecutionPipeline:
                         approved_tools=approved_tools,
                         run_ctx=run_ctx,
                         llm_holder={},
+                        role_policy=eco.role_policy,
                     )
 
                 graph = build_agent_graph(
@@ -1025,6 +1272,8 @@ class ExecutionPipeline:
                     }
                 )
                 graph_reply = str(graph_out.get("final_reply") or "")
+                stream_handoffs = list(graph_out.get("handoffs") or [])
+                stream_pending_approval = graph_out.get("pending_approval")
                 model = meter.model
                 tier_name = meter.tier_name
                 prompt_tokens = meter.prompt_tokens
@@ -1033,8 +1282,57 @@ class ExecutionPipeline:
                 cached_tokens = meter.cached_tokens
                 model_breakdown = dict(meter.model_breakdown)
                 llm_calls = meter.llm_calls
+                stream_llm_calls_detail = list(meter.calls)
                 if graph_reply:
                     safe_text = redactor.feed(graph_reply)
+                    if voice_buf is not None:
+                        safe_text = voice_buf.feed(safe_text)
+                    if safe_text:
+                        collected.append(safe_text)
+                        yield StreamEvent(event="delta", data={"delta": safe_text})
+            elif self._tool_runner is not None and direct_selected_tools:
+                #//- nhánh direct_agent có tool khớp (vd: customer tra đơn) tái sử dụng _run_db_worker + hitl
+                meter = _UsageCollectingGateway(gateway)
+                base_tool_runner = self._default_tool_runner()
+                handoff = await self._run_db_worker(
+                    gateway=meter,
+                    base_tool_runner=base_tool_runner,
+                    tools_by_id=tools_by_id,
+                    target_agent=agent,
+                    task=req.message,
+                    approved_tools=direct_selected_tools,
+                    run_ctx=ctx,
+                    llm_holder={},
+                    role_policy=eco.role_policy,
+                )
+                stream_handoffs = [handoff]
+                if handoff.status == "pending_approval":
+                    raw_p = handoff.metadata.get("pending_approval")
+                    if isinstance(raw_p, dict):
+                        stream_pending_approval = PendingApproval.model_validate(raw_p)
+                        direct_reply = (
+                            f"Thao tác '{stream_pending_approval.tool_name}' tại '{agent.id}' đang chờ phê duyệt "
+                            f"(approval_id={stream_pending_approval.approval_id})."
+                        )
+                    else:
+                        direct_reply = f"Thao tác tại '{agent.id}' đang chờ phê duyệt."
+                elif handoff.status == "error":
+                    direct_reply = f"Không thể hoàn tất yêu cầu: {handoff.error or 'lỗi xử lý'}."
+                elif handoff.status == "denied":
+                    direct_reply = f"Không đủ quyền thực hiện thao tác: {handoff.error or 'denied'}."
+                else:
+                    direct_reply = handoff.result_summary
+                model = meter.model
+                tier_name = meter.tier_name
+                prompt_tokens = meter.prompt_tokens
+                completion_tokens = meter.completion_tokens
+                total_tokens = meter.total_tokens
+                cached_tokens = meter.cached_tokens
+                model_breakdown = dict(meter.model_breakdown)
+                llm_calls = meter.llm_calls
+                stream_llm_calls_detail = list(meter.calls)
+                if direct_reply:
+                    safe_text = redactor.feed(direct_reply)
                     if voice_buf is not None:
                         safe_text = voice_buf.feed(safe_text)
                     if safe_text:
@@ -1072,10 +1370,44 @@ class ExecutionPipeline:
                     tools_by_id,
                     "completed",
                     (time.perf_counter() - t2) * 1000,
-                    {"model": model, "tier": tier_name},
+                    {
+                        "model": model,
+                        "tier": tier_name,
+                        "graph_mode": target_resolution.mode,
+                        "handoff_count": len(stream_handoffs),
+                        "handoffs": self._summarize_handoffs(stream_handoffs),
+                        "pending_approval_id": stream_pending_approval.approval_id if stream_pending_approval else None,
+                    },
                 )
             )
             full_reply = "".join(collected).strip()
+            if not stream_llm_calls_detail:
+                stream_llm_calls_detail = [
+                    {
+                        "call_index": 1,
+                        "caller": f"agent:{agent.id}",
+                        "model": model,
+                        "tier_name": tier_name,
+                        "mode": "stream",
+                        "input_tokens": prompt_tokens,
+                        "output_tokens": completion_tokens,
+                        "cached_tokens": cached_tokens,
+                        "total_tokens": total_tokens,
+                        "duration_ms": round((time.perf_counter() - t2) * 1000, 1),
+                        "input_summary": {
+                            "messages_count": len(llm_messages),
+                            "tools": [],
+                            "messages": [
+                                {
+                                    "role": str(m.get("role") or ""),
+                                    "content": str(m.get("content") or "")[:600],
+                                }
+                                for m in llm_messages[-6:]
+                            ],
+                        },
+                        "output_summary": {"text": full_reply[:800], "tool_calls": []},
+                    }
+                ]
             #//- không để lỗi ghi redis phụ làm biến lượt trả lời đã stream xong thành event error
             try:
                 await self._persist_turn(ctx, req, full_reply)
@@ -1140,9 +1472,18 @@ class ExecutionPipeline:
                     reply_preview=full_reply[:500],
                     model=model,
                     tier_name=tier_name,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                     total_tokens=total_tokens,
+                    llm_calls=llm_calls,
+                    handoff_count=len(stream_handoffs),
+                    tool_calls_count=sum(len(h.selected_tools) for h in stream_handoffs),
+                    has_warning=bool(stream_pending_approval or any(h.status in ("error", "denied", "pending_approval") for h in stream_handoffs)),
                     latency_ms=total_ms,
                     steps=steps,
+                    llm_calls_detail=stream_llm_calls_detail,
+                    agent_inventory=self._build_agent_inventory(ctx, accessible_agents, tools_by_id),
                 ),
                 full_reply=full_reply,
             )

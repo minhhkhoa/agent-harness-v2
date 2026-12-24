@@ -52,8 +52,20 @@ export function buildWaterfallElement(steps, totalTraceMs) {
     if (step.metadata && Object.keys(step.metadata).length) {
       const meta = document.createElement("div");
       meta.className = "wf-meta";
-      meta.textContent = Object.entries(step.metadata).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("  ·  ");
-      row.appendChild(meta);
+      const entries = Object.entries(step.metadata).filter(([k, v]) => k !== "handoffs" && v !== null && v !== undefined);
+      meta.textContent = entries.map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("  ·  ");
+      if (meta.textContent) row.appendChild(meta);
+
+      //- hiển thị riêng danh sách handoff dạng dòng gọn dễ đọc cho lean supervisor
+      const handoffs = Array.isArray(step.metadata.handoffs) ? step.metadata.handoffs : [];
+      for (const h of handoffs) {
+        const hLine = document.createElement("div");
+        hLine.className = "wf-meta";
+        const toolsTxt = Array.isArray(h.selected_tools) && h.selected_tools.length ? ` · tools=[${h.selected_tools.join(", ")}]` : "";
+        const errTxt = h.error ? ` · error=${h.error}` : "";
+        hLine.textContent = `↪ ${h.from_agent || "supervisor"} → ${h.to_agent || "?"} [${h.status || "?"}]${toolsTxt}${errTxt}`;
+        row.appendChild(hLine);
+      }
     }
     container.appendChild(row);
   }
@@ -66,8 +78,14 @@ export function getRoutingStep(steps) {
   return steps.find((s) => s && s.name === "intent_routing" && s.metadata) || null;
 }
 
-//- tạo thanh chip tóm tắt intent routing ngay dưới tin nhắn chat
-export function buildRoutingChipRow(step) {
+//- tìm step thực thi llm/graph chứa graph_mode, handoffs và pending_approval_id
+export function getExecutionStep(steps) {
+  if (!Array.isArray(steps)) return null;
+  return steps.find((s) => s && (s.name === "llm_invoke" || s.name === "llm_stream") && s.metadata) || null;
+}
+
+//- tạo thanh chip tóm tắt intent routing và chế độ graph ngay dưới tin nhắn chat
+export function buildRoutingChipRow(step, execStep = null) {
   const m = step.metadata || {};
   const row = document.createElement("div");
   row.className = "routing-chip-row";
@@ -91,6 +109,14 @@ export function buildRoutingChipRow(step) {
   selBadge.title = sel.length ? sel.join(", ") : "Không chọn tool nào";
 
   row.append(intentBadge, info, selBadge);
+  if (execStep && execStep.metadata && execStep.metadata.graph_mode) {
+    const modeBadge = document.createElement("span");
+    const gm = execStep.metadata.graph_mode;
+    modeBadge.className = `badge ${gm === "virtual_team" ? "ok" : ""}`;
+    const hc = Number(execStep.metadata.handoff_count || 0);
+    modeBadge.textContent = gm === "virtual_team" ? `virtual_team · handoffs=${hc}` : "direct_agent";
+    row.appendChild(modeBadge);
+  }
   if (deniedCount > 0) {
     const denBadge = document.createElement("span");
     denBadge.className = "badge err";

@@ -1,7 +1,7 @@
 #//- xh.ps1 - script quản lý các service dev của agent-harness-v2 trên windows
 #//- sử dụng: .\xh <lệnh> [service] hoặc .\xh.bat <lệnh> [service]
 #//- các lệnh: start | stop | restart | status | logs | test
-#//- các service: redis | agent | all
+#//- các service: redis | agent | mock | all
 
 $ROOT = $PSScriptRoot
 if (-not $ROOT) {
@@ -15,6 +15,7 @@ if (-not (Test-Path $RUN)) {
 
 $AGENT_DIR = Join-Path $ROOT "apps\agent-server"
 $AGENT_PORT = 8000
+$MOCK_PORT = 9001
 $REDIS_PORT = 6379
 $REDIS_CONTAINER = "agent-harness-v2-redis"
 
@@ -199,6 +200,29 @@ function Stop-Agent {
     Stop-Pid "agent" $AGENT_PORT
 }
 
+#//- khoi chay mock business tools server chay ngam o port 9001
+function Start-Mock {
+    if (Port-Up $MOCK_PORT) {
+        Write-Host "  mock     : da chay (:$MOCK_PORT)"
+        return
+    }
+    $cmd = "$(Quote-CmdArg $PythonExe) scripts/mock_tools_server.py"
+    Start-CmdBackground "mock" $AGENT_DIR $cmd | Out-Null
+
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Seconds 1
+        if (Port-Up $MOCK_PORT) {
+            Write-Host "  mock     : BAT (:$MOCK_PORT Mock Tools Server [Local])"
+            return
+        }
+    }
+    Write-Host "  mock     : dang khoi dong (:$MOCK_PORT) -- .\xh logs mock"
+}
+
+function Stop-Mock {
+    Stop-Pid "mock" $MOCK_PORT
+}
+
 # ========================================================
 # 3. TRANG THAI, LOGS VA TEST
 # ========================================================
@@ -214,6 +238,11 @@ function Show-Status {
         Write-Host "  [Local]  agent-server : . BAT :$AGENT_PORT (API: http://localhost:$AGENT_PORT | Docs: http://localhost:$AGENT_PORT/docs)"
     } else {
         Write-Host "  [Local]  agent-server : o tat (:$AGENT_PORT)"
+    }
+    if (Port-Up $MOCK_PORT) {
+        Write-Host "  [Local]  mock-tools   : . BAT :$MOCK_PORT (http://localhost:$MOCK_PORT/health)"
+    } else {
+        Write-Host "  [Local]  mock-tools   : o tat (:$MOCK_PORT)"
     }
 }
 
@@ -240,9 +269,18 @@ function Show-Logs($service) {
                 Write-Host "Docker daemon chua chay."
             }
         }
+        "mock" {
+            $f = Join-Path $RUN "mock.log"
+            if (Test-Path $f) {
+                Write-Host "-> Dang theo doi logs cua Mock Tools Server (Ctrl+C de thoat)..."
+                Get-Content $f -Wait -Tail 30
+            } else {
+                Write-Host "Chua co file log: $f"
+            }
+        }
         default {
             Write-Host "Service khong hop le: $service"
-            Write-Host "Logs ho tro: redis | agent"
+            Write-Host "Logs ho tro: redis | agent | mock"
         }
     }
 }
@@ -273,7 +311,9 @@ function Do-Each($action) {
         if ($action -eq "Start") {
             Write-Host "-> 1. Khoi dong ha tang Redis Cache (Docker :$REDIS_PORT)..."
             Start-Redis
-            Write-Host "-> 2. Khoi dong Agent Server (Local :$AGENT_PORT)..."
+            Write-Host "-> 2. Khoi dong Mock Tools Server (Local :$MOCK_PORT)..."
+            Start-Mock
+            Write-Host "-> 3. Khoi dong Agent Server (Local :$AGENT_PORT)..."
             Start-Agent
             Write-Host ""
             Show-Status
@@ -281,15 +321,17 @@ function Do-Each($action) {
         } elseif ($action -eq "Stop") {
             Write-Host "[x] Tat cac dich vu..."
             Stop-Agent
+            Stop-Mock
             Stop-Redis
             Write-Host "  Toan bo dich vu: DA TAT"
         }
     } else {
         switch ($SVC) {
             "redis" { & "$action-Redis" }
+            "mock"  { & "$action-Mock" }
             { $_ -in "agent", "brain", "app" } { & "$action-Agent" }
             default {
-                Write-Host "Service khong hop le: $SVC (redis|agent|all)"
+                Write-Host "Service khong hop le: $SVC (redis|agent|mock|all)"
                 exit 1
             }
         }

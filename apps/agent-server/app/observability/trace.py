@@ -37,10 +37,19 @@ class TraceRecord(BaseModel):
     reply_preview: str = ""
     model: str = ""
     tier_name: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
     total_tokens: int = 0
+    llm_calls: int = 0
+    handoff_count: int = 0
+    tool_calls_count: int = 0
+    has_warning: bool = False
     latency_ms: float = 0.0
     error: str | None = None
     steps: list[TraceStep] = Field(default_factory=list)
+    llm_calls_detail: list[dict[str, Any]] = Field(default_factory=list)
+    agent_inventory: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(tz=timezone.utc))
 
 
@@ -97,17 +106,30 @@ class InMemoryTraceStore:
         limit: int = 50,
         project_code: str | None = None,
         tenant_id: str | None = None,
+        session_id: str | None = None,
+        search: str | None = None,
+        only_warnings: bool = False,
     ) -> list[TraceRecord]:
-        #//- liệt kê các trace gần nhất, hỗ trợ lọc theo project_code và tenant_id
+        #//- liệt kê các trace gần nhất, hỗ trợ lọc theo project, tenant, session, từ khóa và cảnh báo
         bounded = max(1, min(limit, self._max_records))
+        sid_filter = session_id.strip().lower() if session_id and session_id.strip() else None
+        q = search.strip().lower() if search and search.strip() else None
         with self._lock:
             items = list(reversed(self._records))
         filtered: list[TraceRecord] = []
         for item in items:
-            if project_code and item.project_code != project_code:
+            if project_code and project_code != "all" and item.project_code != project_code:
                 continue
-            if tenant_id and item.tenant_id != tenant_id:
+            if tenant_id and tenant_id != "all" and item.tenant_id != tenant_id:
                 continue
+            if sid_filter and item.session_id.strip().lower() != sid_filter:
+                continue
+            if only_warnings and not (item.has_warning or item.status != "completed" or item.error):
+                continue
+            if q:
+                hay = f"{item.trace_id} {item.session_id} {item.agent_id or ''} {item.user_message} {item.reply_preview} {item.mode}".lower()
+                if q not in hay:
+                    continue
             filtered.append(item)
             if len(filtered) >= bounded:
                 break

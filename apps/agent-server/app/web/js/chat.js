@@ -1,6 +1,6 @@
 //- xử lý chat sync, sse stream kèm trạng thái chờ phản hồi và nút dừng
 import { $, state, getApiKey, setStatus, markNewLog } from "./state.js";
-import { getRoutingStep, buildRoutingChipRow, buildWaterfallElement } from "./routing.js";
+import { getRoutingStep, getExecutionStep, buildRoutingChipRow, buildWaterfallElement } from "./routing.js";
 import { switchTab } from "./logs.js";
 
 export function useQuickPrompt(text) {
@@ -41,13 +41,57 @@ export function attachMeta(msgRef, info) {
   msgRef.metaEl.innerHTML = "";
   msgRef.routingEl.innerHTML = "";
   const routingStep = getRoutingStep(info.steps);
+  const execStep = getExecutionStep(info.steps);
   if (routingStep) {
-    msgRef.routingEl.appendChild(buildRoutingChipRow(routingStep));
+    msgRef.routingEl.appendChild(buildRoutingChipRow(routingStep, execStep));
   }
   const u = info.usage || {};
   const txt = document.createElement("span");
-  txt.innerHTML = `<span class="mono">${(info.trace_id || "").slice(0, 8)}</span> · ${info.agent_id || "-"} · ${info.model || "-"} · <strong>${u.total_tokens ?? 0}</strong> tok (cache ${u.cached_tokens ?? 0})`;
+  const callsTxt = Number(u.llm_calls || 0) > 1 ? ` · ${u.llm_calls} calls` : "";
+  txt.innerHTML = `<span class="mono">${(info.trace_id || "").slice(0, 8)}</span> · ${info.agent_id || "-"} · ${info.model || "-"} · <strong>${u.total_tokens ?? 0}</strong> tok${callsTxt} (cache ${u.cached_tokens ?? 0})`;
   msgRef.metaEl.appendChild(txt);
+
+  //- hiển thị nút phê duyệt / từ chối trực tiếp khi lượt chạy tạm dừng chờ hitl
+  const pendingId = execStep && execStep.metadata ? execStep.metadata.pending_approval_id : null;
+  if (pendingId) {
+    const hitlWrap = document.createElement("span");
+    hitlWrap.style.cssText = "display:inline-flex;gap:6px;margin-left:8px;";
+    const approveBtn = document.createElement("button");
+    approveBtn.className = "btn btn-sm";
+    approveBtn.textContent = "Phê duyệt";
+    const rejectBtn = document.createElement("button");
+    rejectBtn.className = "btn btn-ghost btn-sm";
+    rejectBtn.textContent = "Từ chối";
+    const sendDecision = async (decision) => {
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      try {
+        const res = await fetch("/api/agent/resume", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${getApiKey()}`,
+          },
+          body: JSON.stringify({
+            approval_id: pendingId,
+            project_code: $("projectCode").value.trim(),
+            tenant_id: $("tenantId").value.trim() || "default",
+            session_id: $("sessionId").value.trim() || "sess_default",
+            decision,
+            decided_by: "playground_user",
+          }),
+        });
+        const data = await res.json();
+        createMsgBubble("assistant", res.ok ? (data.reply || `HITL: ${data.status}`) : `Lỗi HITL (${res.status}): ${data.message || JSON.stringify(data)}`);
+      } catch (err) {
+        createMsgBubble("assistant", `Lỗi gọi /api/agent/resume: ${err}`);
+      }
+    };
+    approveBtn.onclick = () => sendDecision("approve");
+    rejectBtn.onclick = () => sendDecision("reject");
+    hitlWrap.append(approveBtn, rejectBtn);
+    msgRef.metaEl.appendChild(hitlWrap);
+  }
 
   if (Array.isArray(info.steps) && info.steps.length) {
     const totalMs = info.steps.reduce((a, s) => a + Number(s.latency_ms || 0), 0);

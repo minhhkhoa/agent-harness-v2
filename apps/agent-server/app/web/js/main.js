@@ -12,6 +12,16 @@ import {
   renderConsoleLogs,
   toggleLogStream,
   clearConsoleLogs,
+  toggleConsoleAutoScroll,
+  scrollConsoleBottom,
+  applySessionFilter,
+  clearSessionFilter,
+  copySelectedTrace,
+  clearAllLogs,
+  setTraceViewMode,
+  toggleAllTraceSteps,
+  toggleInvToolDesc,
+  renderAgentsInventoryTab,
   loadUsage,
 } from "./logs.js";
 
@@ -37,6 +47,16 @@ Object.assign(window, {
   renderConsoleLogs,
   toggleLogStream,
   clearConsoleLogs,
+  toggleConsoleAutoScroll,
+  scrollConsoleBottom,
+  applySessionFilter,
+  clearSessionFilter,
+  copySelectedTrace,
+  clearAllLogs,
+  setTraceViewMode,
+  toggleAllTraceSteps,
+  toggleInvToolDesc,
+  renderAgentsInventoryTab,
   loadUsage,
 });
 
