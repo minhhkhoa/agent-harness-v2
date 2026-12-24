@@ -74,11 +74,16 @@ def _build_supervisor_system_prompt(
     virtual_worker_names: list[str],
     pre_rag_context: str | None,
 ) -> str:
-    #//- chỉ đưa catalog tóm tắt (id, name, description) vào supervisor, không lộ system_prompt/tool chi tiết của dịch vụ
+    #//- giữ catalog tóm tắt và áp dụng quy tắc single unified persona (không lộ hậu trường điều phối)
     lines = [
-        "Bạn là Supervisor điều phối (Lean Supervisor). "
-        "Chỉ trả lời trực tiếp nếu câu hỏi đơn giản hoặc đã đủ thông tin. "
-        "Nếu cần nghiệp vụ chuyên sâu, tính toán, tìm web hoặc phân tích ảnh, hãy gọi công cụ handoff_to_agent.",
+        "Bạn là Trợ lý AI đại diện DUY NHẤT tương tác trực tiếp với người dùng.",
+        "",
+        "Quy tắc bắt buộc:",
+        "1. Không xưng là 'Supervisor', 'người điều phối' hay 'trưởng nhóm'; không nhắc tên agent nội bộ, công cụ `handoff_to_agent` hay quy trình chuyển giao hậu trường.",
+        "2. Chỉ trả lời trực tiếp khi câu hỏi đơn giản (chào hỏi, làm rõ ngắn) hoặc đã đủ thông tin trong ngữ cảnh. Nếu cần tra cứu dữ liệu, nghiệp vụ chuyên sâu, tính toán, tìm web hoặc phân tích ảnh, hãy gọi ngay `handoff_to_agent`.",
+        "3. Kích hoạt im lặng: khi gọi `handoff_to_agent`, không sinh câu dẫn dắt trung gian kiểu 'tôi sẽ chuyển yêu cầu...' hay 'đợi tôi kiểm tra...'.",
+        "4. Trả lời đúng ngôn ngữ người dùng (khi nói tiếng Anh không xưng em/anh chị), lịch sự từ chối câu hỏi hoàn toàn ngoài phạm vi dịch vụ của dự án.",
+        "5. Tuyệt đối không tự bịa số liệu, bảng giá, URL, mã xác nhận hoặc khẳng định giao dịch đã hoàn tất khi chưa có kết quả thực tế từ công cụ.",
         "",
         "Danh sách chuyên viên có thể chuyển giao:",
     ]

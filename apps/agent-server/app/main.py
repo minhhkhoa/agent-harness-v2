@@ -29,6 +29,7 @@ from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
 from app.memory.short_term import RedisShortTermMemory
 from app.memory.summarizer import BackgroundSummarizer
 from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
+from app.observability.logging_config import setup_logging
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
 from app.runtime.hitl import RedisApprovalStore
@@ -48,13 +49,13 @@ def _build_lifespan(app_settings: Settings):
         await http_pool.startup()
         app.state.http_client = http_pool
 
+        #//- bật log terminal có màu ansi, utf-8 và đồng bộ logger uvicorn/fastapi/httpx
+        setup_logging(version="0.1.0", log_level="INFO")
+
         log_buffer = InMemoryLogBuffer()
         log_handler = RingBufferLogHandler(log_buffer)
         log_handler.setLevel(logging.INFO)
         root_logger = logging.getLogger()
-        #//- hạ ngưỡng root logger xuống info để log ứng dụng hiển thị ở console sse và terminal
-        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
-            root_logger.setLevel(logging.INFO)
         root_logger.addHandler(log_handler)
         app.state.log_buffer = log_buffer
 

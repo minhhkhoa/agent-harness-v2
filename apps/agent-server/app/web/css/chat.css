@@ -22,6 +22,51 @@
     .msg.assistant .msg-bubble { background: var(--surface-2); border-bottom-left-radius: 4px; }
     .msg.error .msg-bubble { background: rgba(127, 29, 29, 0.32); border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
 
+    /*//- định dạng markdown cho nội dung trả lời của ai*/
+    .msg-bubble.markdown { white-space: normal; }
+    .msg-bubble.markdown > :first-child { margin-top: 0; }
+    .msg-bubble.markdown > :last-child { margin-bottom: 0; }
+    .msg-bubble.markdown p { margin: 0 0 8px; }
+    .msg-bubble.markdown h1,
+    .msg-bubble.markdown h2,
+    .msg-bubble.markdown h3,
+    .msg-bubble.markdown h4 {
+      margin: 12px 0 6px; font-weight: 700; line-height: 1.35; color: var(--text);
+    }
+    .msg-bubble.markdown h1 { font-size: 17px; }
+    .msg-bubble.markdown h2 { font-size: 15.5px; }
+    .msg-bubble.markdown h3 { font-size: 14px; }
+    .msg-bubble.markdown h4 { font-size: 13.5px; }
+    .msg-bubble.markdown ul,
+    .msg-bubble.markdown ol { margin: 6px 0 8px; padding-left: 20px; }
+    .msg-bubble.markdown li { margin: 3px 0; }
+    .msg-bubble.markdown strong { font-weight: 700; color: #f8fafc; }
+    .msg-bubble.markdown a { color: #60a5fa; text-decoration: underline; }
+    .msg-bubble.markdown blockquote {
+      margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--accent);
+      background: rgba(59, 130, 246, 0.08); color: var(--text-2); border-radius: 0 6px 6px 0;
+    }
+    .msg-bubble.markdown code {
+      font-family: var(--mono); font-size: 12.5px; padding: 1px 5px;
+      border-radius: 4px; background: rgba(15, 23, 42, 0.75); border: 1px solid var(--border);
+    }
+    .msg-bubble.markdown pre {
+      margin: 8px 0; padding: 10px 12px; overflow-x: auto;
+      border-radius: 8px; background: #0b1120; border: 1px solid var(--border-strong);
+    }
+    .msg-bubble.markdown pre code {
+      padding: 0; border: 0; background: transparent; font-size: 12px; line-height: 1.5;
+    }
+    .msg-bubble.markdown table {
+      width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px;
+    }
+    .msg-bubble.markdown th,
+    .msg-bubble.markdown td {
+      padding: 6px 10px; border: 1px solid var(--border-strong); text-align: left;
+    }
+    .msg-bubble.markdown th { background: rgba(255, 255, 255, 0.05); font-weight: 600; }
+    .msg-bubble.markdown hr { border: 0; border-top: 1px solid var(--border-strong); margin: 10px 0; }
+
     /* trạng thái chờ phản hồi sse và con trỏ stream */
     .stream-waiting {
       display: inline-flex; align-items: center; gap: 8px;

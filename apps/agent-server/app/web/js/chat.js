@@ -14,6 +14,25 @@ export function clearChatUI() {
   $("messages").innerHTML = '<div class="empty-state"><h4>Đã xóa màn hình UI</h4><p>Checkpoint Redis vẫn giữ nguyên theo session_id để anh tiếp tục test memory.</p></div>';
 }
 
+//- render markdown an toàn bằng marked + dompurify, fallback về text thuần nếu chưa tải thư viện
+function renderMarkdown(bubble, text) {
+  const raw = String(text ?? "");
+  bubble.dataset.rawText = raw;
+  if (window.marked && window.DOMPurify) {
+    const html = window.marked.parse(raw, { breaks: true, gfm: true });
+    const clean = window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    bubble.innerHTML = clean;
+    bubble.classList.add("markdown");
+    for (const a of bubble.querySelectorAll("a[href]")) {
+      a.setAttribute("target", "_blank");
+      a.setAttribute("rel", "noopener noreferrer");
+    }
+    return;
+  }
+  bubble.classList.remove("markdown");
+  bubble.textContent = raw;
+}
+
 export function createMsgBubble(role, text) {
   const box = $("messages");
   const empty = box.querySelector(".empty-state");
@@ -22,7 +41,11 @@ export function createMsgBubble(role, text) {
   wrap.className = `msg ${role}`;
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
-  bubble.textContent = text;
+  if (role === "assistant" && text) {
+    renderMarkdown(bubble, text);
+  } else {
+    bubble.textContent = text;
+  }
   const metaEl = document.createElement("div");
   metaEl.className = "msg-meta";
   const routingEl = document.createElement("div");
@@ -119,7 +142,7 @@ export function attachMeta(msgRef, info) {
   copyBtn.className = "btn btn-ghost btn-sm";
   copyBtn.textContent = "Copy";
   copyBtn.onclick = () => {
-    navigator.clipboard?.writeText(msgRef.bubble.textContent || "");
+    navigator.clipboard?.writeText(msgRef.bubble.dataset.rawText || msgRef.bubble.textContent || "");
     copyBtn.textContent = "Đã copy";
     setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
   };
@@ -280,7 +303,7 @@ export async function sendStream() {
             setStatus("Đang nhận stream...");
           }
           rawText += data.delta || "";
-          ref.bubble.textContent = rawText;
+          renderMarkdown(ref.bubble, rawText);
           $("messages").scrollTop = $("messages").scrollHeight;
         }
         if (evName === "error") {
@@ -297,9 +320,7 @@ export async function sendStream() {
           hasDoneEvent = true;
           stopTimer();
           ref.bubble.classList.remove("streaming");
-          if (!hasFirstDelta) {
-            ref.bubble.textContent = data.reply || "(không có nội dung phản hồi)";
-          }
+          renderMarkdown(ref.bubble, hasFirstDelta ? rawText : (data.reply || "(không có nội dung phản hồi)"));
           attachMeta(ref, { ...data, trace_id: data.trace_id || traceId });
           markNewLog(false);
           setStatus(`SSE xong · ${data.usage?.total_tokens ?? 0} tokens`);

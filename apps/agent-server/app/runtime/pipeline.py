@@ -14,6 +14,7 @@ from app.core.schemas import AgentMetadata, EcosystemResponse, RolePolicy, ToolM
 from app.feedback.schemas import TraceSnapshotStore, build_trace_snapshot
 from app.llm.contract import LLMGateway
 from app.memory.contract import MemoryMessage, MemoryProvider
+from app.observability.logging_config import enter_log_context, reset_log_context
 from app.observability.thinking_redactor import (
     RedactedThinkingBuffer,
     clean_voice_stream_seg,
@@ -744,6 +745,21 @@ class ExecutionPipeline:
         )
         return step, decision, merged_by_name
 
+    @staticmethod
+    def _resolve_effective_agent_id(
+        default_agent_id: str,
+        graph_mode: str,
+        handoffs: list[StructuredHandoff],
+    ) -> str:
+        #//- trả đúng agent thực tế đã xử lý (supervisor khi trả thẳng, worker cuối khi có handoff)
+        if graph_mode != "virtual_team":
+            return default_agent_id
+        for handoff in reversed(handoffs):
+            target = (handoff.to_agent or "").strip()
+            if target:
+                return target
+        return "supervisor"
+
     async def _record_trace(
         self,
         record: TraceRecord,
@@ -805,10 +821,19 @@ class ExecutionPipeline:
         #//- thực thi đồng bộ 1 lượt chat, lọc thinking và ghi trace vào ring buffer
         started_at = time.perf_counter()
         ctx = self.build_context(req)
+        log_token = enter_log_context(
+            project_code=ctx.project_code,
+            tenant_id=ctx.tenant_id,
+            role_code=ctx.role_code,
+            session_id=ctx.session_id,
+            user_id=ctx.user_id,
+            trace_id=ctx.trace_id,
+        )
         steps: list[TraceStep] = []
         agent_id: str | None = req.agent_id
         tools_by_id: dict[str, ToolMetadata] | None = None
 
+        logger.info("[user_input] mode=%s msg=%s", mode, req.message[:200])
         try:
             t0 = time.perf_counter()
             agent, eco, tools_by_id = await self._resolve_agent_and_ecosystem(ctx, req.agent_id)
@@ -1008,6 +1033,9 @@ class ExecutionPipeline:
                         ctx.tenant_id,
                         ctx.session_id,
                     )
+            effective_agent_id = self._resolve_effective_agent_id(
+                agent.id, target_resolution.mode, handoffs
+            )
             await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
@@ -1015,7 +1043,7 @@ class ExecutionPipeline:
                     project_code=ctx.project_code,
                     tenant_id=ctx.tenant_id,
                     channel=ctx.channel,
-                    agent_id=agent.id,
+                    agent_id=effective_agent_id,
                     user_id=ctx.user_id,
                     role_code=ctx.role_code,
                     mode=mode,
@@ -1045,7 +1073,7 @@ class ExecutionPipeline:
                 session_id=ctx.session_id,
                 project_code=ctx.project_code,
                 tenant_id=ctx.tenant_id,
-                agent_id=agent.id,
+                agent_id=effective_agent_id,
                 model=model_name,
                 tier_name=tier_name,
                 usage=usage,
@@ -1091,6 +1119,8 @@ class ExecutionPipeline:
                 )
             )
             raise
+        finally:
+            reset_log_context(log_token)
 
     async def run_stream(
         self,
@@ -1100,12 +1130,21 @@ class ExecutionPipeline:
         #//- stream phản hồi qua sse, lọc thinking real-time và ghi trace khi hoàn tất
         started_at = time.perf_counter()
         ctx = self.build_context(req)
+        log_token = enter_log_context(
+            project_code=ctx.project_code,
+            tenant_id=ctx.tenant_id,
+            role_code=ctx.role_code,
+            session_id=ctx.session_id,
+            user_id=ctx.user_id,
+            trace_id=ctx.trace_id,
+        )
         steps: list[TraceStep] = []
         collected: list[str] = []
         agent_id: str | None = req.agent_id
         model = ""
         tier_name = ""
 
+        logger.info("[user_input] mode=%s msg=%s", mode, req.message[:200])
         #//- ghi trace ngay cả khi lỗi sớm trước lúc phát event meta (403/404/config error)
         try:
             t0 = time.perf_counter()
@@ -1456,6 +1495,9 @@ class ExecutionPipeline:
                         ctx.tenant_id,
                         ctx.session_id,
                     )
+            effective_agent_id = self._resolve_effective_agent_id(
+                agent.id, target_resolution.mode, stream_handoffs
+            )
             await self._record_trace(
                 TraceRecord(
                     trace_id=ctx.trace_id,
@@ -1463,7 +1505,7 @@ class ExecutionPipeline:
                     project_code=ctx.project_code,
                     tenant_id=ctx.tenant_id,
                     channel=ctx.channel,
-                    agent_id=agent.id,
+                    agent_id=effective_agent_id,
                     user_id=ctx.user_id,
                     role_code=ctx.role_code,
                     mode=mode,
@@ -1492,7 +1534,7 @@ class ExecutionPipeline:
                 data={
                     "trace_id": ctx.trace_id,
                     "session_id": ctx.session_id,
-                    "agent_id": agent.id,
+                    "agent_id": effective_agent_id,
                     "model": model,
                     "tier_name": tier_name,
                     "reply": full_reply,
@@ -1523,3 +1565,5 @@ class ExecutionPipeline:
                 )
             )
             yield StreamEvent(event="error", data={"trace_id": ctx.trace_id, "message": str(exc)})
+        finally:
+            reset_log_context(log_token)
