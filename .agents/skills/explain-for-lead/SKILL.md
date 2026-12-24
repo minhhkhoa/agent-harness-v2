@@ -35,7 +35,7 @@ Với mỗi phần/module chính, dùng 5 mục sau làm xương sống:
 
 Đừng ép mọi phần phải giống hệt nhau một cách máy móc. Khi gặp chủ đề cần làm sáng tỏ hơn, chủ động bổ sung **đúng thứ có ích nhất** trong số sau:
 
-- **Sơ đồ mermaid ngắn** (luồng 1 request chạy qua các lớp).
+- **Sơ đồ mermaid ngắn:** viết tổng quát, ngắn gọn bằng tiếng Việt theo trình tự từng bước (`1.`, `2.`, `3.`...) → qua tầng nào → làm việc gì → tên file trong ngoặc (vd: `"1. Nhận tin nhắn mới (pipeline.py)"`); tránh nhồi tên hàm/cú pháp code khó đọc. Dùng `flowchart TD`, bọc nhãn có ký tự đặc biệt trong dấu ngoặc kép và tránh thẻ HTML trong nhãn.
 - **Liên hệ Slice trước / Slice sau** (mảnh này nối vào đâu, mở đường cho gì).
 - **Ví dụ cụ thể** (vd: dữ liệu của `default` vs `loc_01`, hoặc 1 lỗi timeout thực tế) để anh dễ hình dung và giải thích lại cho người khác.
 - **Bảng tóm tắt** chỉ khi có từ 3–4 đối tượng trở lên cần so sánh trực diện.
