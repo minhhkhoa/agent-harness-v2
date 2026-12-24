@@ -1,0 +1,355 @@
+#//- xây dựng dynamic stategraph bằng langgraph hỗ trợ direct_agent, lean supervisor, pre-rag node và anti-loop (slice 7.4)
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+
+from app.core.context import ExecutionContext
+from app.core.schemas import AgentMetadata, RolePolicy
+from app.llm.contract import LLMGateway
+from app.runtime.graph_schemas import (
+    AgentGraphState,
+    StructuredHandoff,
+    TargetResolution,
+)
+from app.runtime.handoff import validate_handoff
+from app.runtime.virtual_workers import (
+    ToolRunnerFn,
+    get_virtual_worker_spec,
+    run_virtual_worker,
+)
+from app.tools.contract import ToolContract
+
+#//- callback nạp tri thức pre-rag (để cắm KnowledgeClient thật ở slice 8)
+KnowledgeRetrieverFn = Callable[[str, ExecutionContext], Awaitable[str | None]]
+#//- callback thực thi trực tiếp 1 agent db ở nhánh direct_agent
+DirectAgentRunnerFn = Callable[[AgentMetadata, AgentGraphState, ExecutionContext], Awaitable[str]]
+#//- callback thực thi 1 agent db như worker cô lập ở nhánh virtual_team
+DbWorkerRunnerFn = Callable[
+    [AgentMetadata, str, list[str], ExecutionContext],
+    Awaitable[StructuredHandoff],
+]
+
+HANDOFF_TOOL_NAME = "handoff_to_agent"
+
+
+def _build_handoff_tool_schema(allowed_targets: list[str]) -> dict[str, Any]:
+    #//- tạo schema function calling duy nhất cho lean supervisor để chuyển giao sang đúng agent/worker
+    return {
+        "type": "function",
+        "function": {
+            "name": HANDOFF_TOOL_NAME,
+            "description": "Chuyển giao nhiệm vụ cho 1 agent nghiệp vụ hoặc virtual worker phù hợp.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to_agent": {
+                        "type": "string",
+                        "description": f"ID agent hoặc tên worker đích. Hợp lệ: {', '.join(allowed_targets)}",
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Mô tả ngắn gọn, rõ ràng nhiệm vụ cần chuyển giao.",
+                    },
+                    "selected_tools": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Danh sách tên tool tùy chọn cần dùng ở agent đích.",
+                    },
+                },
+                "required": ["to_agent", "task"],
+            },
+        },
+    }
+
+
+def _build_supervisor_system_prompt(
+    db_agents: list[AgentMetadata],
+    virtual_worker_names: list[str],
+    pre_rag_context: str | None,
+) -> str:
+    #//- chỉ đưa catalog tóm tắt (id, name, description) vào supervisor, không lộ system_prompt/tool chi tiết của dịch vụ
+    lines = [
+        "Bạn là Supervisor điều phối (Lean Supervisor). "
+        "Chỉ trả lời trực tiếp nếu câu hỏi đơn giản hoặc đã đủ thông tin. "
+        "Nếu cần nghiệp vụ chuyên sâu, tính toán, tìm web hoặc phân tích ảnh, hãy gọi công cụ handoff_to_agent.",
+        "",
+        "Danh sách chuyên viên có thể chuyển giao:",
+    ]
+    for agent in db_agents:
+        desc = agent.description.strip() or agent.name
+        lines.append(f"- {agent.id} ({agent.name}): {desc}")
+    for wname in virtual_worker_names:
+        spec = get_virtual_worker_spec(wname)
+        desc = spec.description if spec else wname
+        lines.append(f"- {wname} (virtual worker): {desc}")
+
+    if pre_rag_context and pre_rag_context.strip():
+        lines.append("")
+        lines.append("[Tri thức tự động nạp từ Pre-RAG]:")
+        lines.append(pre_rag_context.strip())
+
+    return "\n".join(lines)
+
+
+def _format_handoffs_summary(handoffs: list[StructuredHandoff]) -> str:
+    #//- tạo phần tóm tắt gọn các kết quả handoff để synthesize hoặc báo lỗi rõ ràng
+    parts: list[str] = []
+    for h in handoffs:
+        if h.status == "success":
+            parts.append(f"[{h.to_agent} | success]: {h.result_summary}")
+        elif h.status == "denied":
+            parts.append(f"[{h.to_agent} | denied]: {h.error or 'không có quyền thực hiện'}")
+        elif h.status == "pending_approval":
+            parts.append(f"[{h.to_agent} | pending_approval]: đang chờ người dùng phê duyệt")
+        else:
+            parts.append(f"[{h.to_agent} | error]: {h.error or 'lỗi xử lý ở worker'}")
+    return "\n".join(parts)
+
+
+def build_agent_graph(
+    *,
+    ctx: ExecutionContext,
+    llm_gateway: LLMGateway,
+    accessible_agents: list[AgentMetadata],
+    target_resolution: TargetResolution,
+    tool_runner: ToolRunnerFn,
+    direct_agent_runner: DirectAgentRunnerFn,
+    db_worker_runner: DbWorkerRunnerFn,
+    knowledge_retriever: KnowledgeRetrieverFn | None = None,
+    role_policy: RolePolicy | None = None,
+    tools_by_name: dict[str, ToolContract] | None = None,
+    max_steps: int = 2,
+) -> Any:
+    #//- lắp ráp và biên dịch stategraph langgraph cho đúng 1 request theo target_resolution
+    agents_by_id = {agent.id: agent for agent in accessible_agents}
+    candidate_agents = [
+        agents_by_id[aid]
+        for aid in target_resolution.candidate_agent_ids
+        if aid in agents_by_id
+    ]
+    virtual_workers = list(target_resolution.virtual_worker_names)
+    allowed_targets = [a.id for a in candidate_agents] + virtual_workers
+    effective_max_steps = max(1, int(max_steps))
+
+    async def pre_rag_node(state: AgentGraphState) -> dict[str, Any]:
+        #//- tự động nạp tri thức trước khi vào direct_agent hoặc supervisor (bỏ qua nếu skip_pre_rag=true)
+        res = state.get("target_resolution") or target_resolution
+        if res.skip_pre_rag or knowledge_retriever is None:
+            return {"pre_rag_context": None}
+        query = (state.get("user_message") or "").strip()
+        if not query:
+            return {"pre_rag_context": None}
+        try:
+            rag_text = await knowledge_retriever(query, ctx)
+            cleaned = rag_text.strip() if isinstance(rag_text, str) and rag_text.strip() else None
+            return {"pre_rag_context": cleaned}
+        except Exception:
+            #//- lỗi pre-rag không được làm sập cả lượt chat
+            return {"pre_rag_context": None}
+
+    def route_after_pre_rag(state: AgentGraphState) -> str:
+        #//- rẽ nhánh động sang direct_agent hoặc supervisor theo kết quả resolve_target
+        res = state.get("target_resolution") or target_resolution
+        return "direct_agent" if res.mode == "direct_agent" else "supervisor"
+
+    async def direct_agent_node(state: AgentGraphState) -> dict[str, Any]:
+        #//- chạy thẳng agent đã chọn không qua vòng điều phối supervisor
+        res = state.get("target_resolution") or target_resolution
+        agent = agents_by_id.get(res.primary_agent_id)
+        if agent is None:
+            return {
+                "final_reply": "Không tìm thấy agent phù hợp để xử lý yêu cầu.",
+                "error": f"primary agent '{res.primary_agent_id}' not found",
+                "should_stop": True,
+            }
+        try:
+            reply = await direct_agent_runner(agent, state, ctx)
+            return {
+                "final_reply": reply,
+                "should_stop": True,
+                "turn_step_count": int(state.get("turn_step_count", 0)) + 1,
+            }
+        except Exception as exc:
+            return {
+                "final_reply": f"Đã xảy ra lỗi khi xử lý yêu cầu: {type(exc).__name__}",
+                "error": f"{type(exc).__name__}: {exc}",
+                "should_stop": True,
+                "turn_step_count": int(state.get("turn_step_count", 0)) + 1,
+            }
+
+    async def supervisor_node(state: AgentGraphState) -> dict[str, Any]:
+        #//- lean supervisor chạy single-turn flattening và handoff có kiểm tra rbac + anti-loop
+        step_count = int(state.get("turn_step_count", 0))
+        existing_handoffs = list(state.get("handoffs") or [])
+
+        if state.get("should_stop") or step_count >= effective_max_steps:
+            return {"should_stop": True}
+
+        system_prompt = _build_supervisor_system_prompt(
+            db_agents=candidate_agents,
+            virtual_worker_names=virtual_workers,
+            pre_rag_context=state.get("pre_rag_context"),
+        )
+        user_message = (state.get("user_message") or "").strip()
+        #//- single-turn flattening: chỉ đưa system catalog + câu hỏi hiện tại để giữ supervisor gọn nhẹ
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ]
+        tools = [_build_handoff_tool_schema(allowed_targets)] if allowed_targets else None
+
+        try:
+            resp = await llm_gateway.invoke(
+                messages=messages,
+                tools=tools,
+                context=ctx,
+                feature="supervisor",
+            )
+        except Exception as exc:
+            return {
+                "final_reply": f"Hệ thống điều phối gặp lỗi: {type(exc).__name__}",
+                "error": f"supervisor llm failed: {type(exc).__name__}: {exc}",
+                "should_stop": True,
+                "turn_step_count": step_count + 1,
+            }
+
+        handoff_calls = [tc for tc in resp.tool_calls if tc.name == HANDOFF_TOOL_NAME]
+        if not handoff_calls:
+            return {
+                "final_reply": resp.content,
+                "should_stop": True,
+                "turn_step_count": step_count + 1,
+            }
+
+        #//- anti-loop rule: mỗi lượt chỉ thực thi handoff được yêu cầu rồi chuyển thẳng sang synthesize
+        call = handoff_calls[0]
+        to_agent = str(call.arguments.get("to_agent") or "").strip()
+        task = str(call.arguments.get("task") or user_message).strip()
+        raw_selected_tools = call.arguments.get("selected_tools")
+        selected_tools = (
+            [str(t).strip() for t in raw_selected_tools if str(t).strip()]
+            if isinstance(raw_selected_tools, list)
+            else []
+        )
+
+        validation = validate_handoff(
+            ctx,
+            to_agent,
+            agents_by_id=agents_by_id,
+            role_policy=role_policy,
+            selected_tools=selected_tools or None,
+            tools_by_name=tools_by_name,
+        )
+        if not validation.allowed:
+            denied_handoff = StructuredHandoff(
+                from_agent="supervisor",
+                to_agent=to_agent or "unknown",
+                task=task or user_message,
+                status="denied",
+                selected_tools=selected_tools,
+                error=validation.reason,
+                metadata={"denied_tools": validation.denied_tools},
+            )
+            existing_handoffs.append(denied_handoff)
+            return {
+                "handoffs": existing_handoffs,
+                "error": validation.reason,
+                "should_stop": True,
+                "turn_step_count": step_count + 1,
+            }
+
+        if validation.target_is_virtual:
+            handoff = await run_virtual_worker(
+                worker_name=to_agent,
+                task=task,
+                ctx=ctx,
+                llm_gateway=llm_gateway,
+                tool_runner=tool_runner,
+                from_agent="supervisor",
+                task_context=state.get("pre_rag_context"),
+            )
+        else:
+            target_agent = agents_by_id[to_agent]
+            try:
+                handoff = await db_worker_runner(target_agent, task, validation.approved_tools, ctx)
+            except Exception as exc:
+                handoff = StructuredHandoff(
+                    from_agent="supervisor",
+                    to_agent=to_agent,
+                    task=task,
+                    status="error",
+                    selected_tools=validation.approved_tools,
+                    error=f"worker exception: {type(exc).__name__}: {exc}",
+                )
+
+        existing_handoffs.append(handoff)
+        #//- termination rule: worker trả kết quả (dù thành công hay lỗi 500) đều dừng lượt và sang synthesize
+        return {
+            "handoffs": existing_handoffs,
+            "error": handoff.error if handoff.status in ("error", "denied") else None,
+            "should_stop": True,
+            "turn_step_count": step_count + 1,
+        }
+
+    def route_after_supervisor(state: AgentGraphState) -> str:
+        #//- nếu supervisor đã trả thẳng final_reply và không có handoff thì kết thúc ngay
+        if state.get("handoffs"):
+            return "synthesize"
+        return END
+
+    async def synthesize_node(state: AgentGraphState) -> dict[str, Any]:
+        #//- tổng hợp câu trả lời cuối cùng từ handoff; gặp lỗi/denied thì trả thông báo gọn ngay lập tức
+        handoffs = list(state.get("handoffs") or [])
+        if not handoffs:
+            return {"should_stop": True}
+
+        last = handoffs[-1]
+        if last.status == "error":
+            return {
+                "final_reply": f"Không thể hoàn tất yêu cầu do lỗi từ '{last.to_agent}': {last.error or 'lỗi xử lý'}.",
+                "should_stop": True,
+            }
+        if last.status == "denied":
+            return {
+                "final_reply": f"Không thể chuyển giao sang '{last.to_agent}' vì lý do phân quyền ({last.error or 'denied'}).",
+                "should_stop": True,
+            }
+        if last.status == "pending_approval":
+            return {
+                "final_reply": f"Thao tác tại '{last.to_agent}' đang chờ người dùng phê duyệt.",
+                "should_stop": True,
+            }
+
+        summary = last.result_summary.strip()
+        if summary:
+            return {"final_reply": summary, "should_stop": True}
+        return {"final_reply": _format_handoffs_summary(handoffs), "should_stop": True}
+
+    graph = StateGraph(AgentGraphState)
+    graph.add_node("pre_rag", pre_rag_node)
+    graph.add_node("direct_agent", direct_agent_node)
+    graph.add_node("supervisor", supervisor_node)
+    graph.add_node("synthesize", synthesize_node)
+
+    graph.add_edge(START, "pre_rag")
+    graph.add_conditional_edges(
+        "pre_rag",
+        route_after_pre_rag,
+        {
+            "direct_agent": "direct_agent",
+            "supervisor": "supervisor",
+        },
+    )
+    graph.add_edge("direct_agent", END)
+    graph.add_conditional_edges(
+        "supervisor",
+        route_after_supervisor,
+        {
+            "synthesize": "synthesize",
+            END: END,
+        },
+    )
+    graph.add_edge("synthesize", END)
+
+    return graph.compile()
