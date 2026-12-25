@@ -32,7 +32,12 @@ from app.routing.tool_filter import DynamicToolFilter
 from app.runtime.graph_builder import KnowledgeRetrieverFn, build_agent_graph
 from app.runtime.graph_schemas import AgentGraphState, PendingApproval, StructuredHandoff
 from app.runtime.handoff import compress_tool_output
-from app.runtime.hitl import RedisApprovalStore, ToolRunnerFn, make_hitl_tool_runner
+from app.runtime.hitl import (
+    RedisApprovalStore,
+    ToolRunnerFn,
+    format_pending_approval_message,
+    make_hitl_tool_runner,
+)
 from app.runtime.schemas import (
     ChatMessage,
     ChatRequest,
@@ -46,6 +51,8 @@ from app.tools.contract import ToolContract, ToolResult
 
 #//- dấu câu kết thúc cụm để gom text trước khi làm sạch voice tts (tránh mất khoảng trắng từng token)
 _VOICE_BOUNDARY_CHARS = (".", "!", "?", ";", ":", "\n")
+#//- các câu xác nhận ngắn cần nối thêm câu user trước đó khi chấm điểm bm25 để tránh rớt tool
+_SHORT_CONFIRM_TERMS = frozenset({"đồng ý", "dong y", "ok", "okay", "oke", "xác nhận", "xac nhan", "có", "co", "ừ", "uh", "tiếp tục", "tiep tuc", "làm đi", "thực hiện"})
 logger = logging.getLogger(__name__)
 
 
@@ -485,6 +492,8 @@ class ExecutionPipeline:
         run_ctx: ExecutionContext,
         llm_holder: dict[str, Any],
         role_policy: RolePolicy | None = None,
+        conversation_history: list[ChatMessage] | None = None,
+        conversation_summary: str | None = None,
     ) -> StructuredHandoff:
         #//- thực thi 1 db worker cô lập dùng chung cho cả run_sync và run_stream (bọc sẵn chốt hitl)
         worker_tools = self._merge_agent_tool_contracts(run_ctx, target_agent, tools_by_id)
@@ -533,10 +542,13 @@ class ExecutionPipeline:
             effective_tool_names,
             task[:200],
         )
-        base_msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": worker_prompt},
-            {"role": "user", "content": task},
-        ]
+        #//- dùng đúng cửa sổ lịch sử từ memory provider (single source of truth), không tự cắt ngắn gây mất ngữ cảnh
+        base_msgs: list[dict[str, Any]] = self._build_llm_messages(
+            worker_prompt,
+            list(conversation_history or []),
+            task,
+            summary=conversation_summary,
+        )
         llm_out = await gateway.invoke(
             base_msgs,
             tools=selected_schemas or None,
@@ -672,6 +684,17 @@ class ExecutionPipeline:
             status="success",
             selected_tools=[tc.name],
         )
+
+    @staticmethod
+    def _build_routing_query(current_message: str, history: list[ChatMessage]) -> str:
+        #//- nếu câu hiện tại chỉ là lời xác nhận ngắn thì ghép thêm câu user gần nhất để bm25 không rớt tool đích
+        cleaned = current_message.strip()
+        normalized = cleaned.lower().rstrip(".!?, ")
+        if normalized in _SHORT_CONFIRM_TERMS:
+            for item in reversed(history):
+                if item.role == "user" and item.content.strip():
+                    return f"{item.content.strip()} {cleaned}"
+        return cleaned
 
     def _route_and_filter_tools(
         self,
@@ -841,8 +864,10 @@ class ExecutionPipeline:
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
+            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            routing_query = self._build_routing_query(req.message, merged_history)
             routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
-                ctx, agent, eco, tools_by_id, req.message
+                ctx, agent, eco, tools_by_id, routing_query
             )
             steps.append(routing_step)
             accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
@@ -856,7 +881,6 @@ class ExecutionPipeline:
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
             runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
-            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
             llm_messages = self._build_llm_messages(
                 system_prompt,
                 merged_history,
@@ -896,6 +920,8 @@ class ExecutionPipeline:
                         run_ctx=run_ctx,
                         llm_holder={},
                         role_policy=eco.role_policy,
+                        conversation_history=merged_history,
+                        conversation_summary=summary,
                     )
                     direct_handoffs_holder.append(handoff)
                     if handoff.status == "pending_approval":
@@ -903,10 +929,7 @@ class ExecutionPipeline:
                         if isinstance(raw_p, dict):
                             p = PendingApproval.model_validate(raw_p)
                             direct_pending_holder.append(p)
-                            return (
-                                f"Thao tác '{p.tool_name}' tại '{target_agent.id}' đang chờ phê duyệt "
-                                f"(approval_id={p.approval_id})."
-                            )
+                            return format_pending_approval_message(p)
                     if handoff.status == "error":
                         return f"Không thể hoàn tất yêu cầu: {handoff.error or 'lỗi xử lý'}."
                     if handoff.status == "denied":
@@ -937,6 +960,8 @@ class ExecutionPipeline:
                     run_ctx=run_ctx,
                     llm_holder={},
                     role_policy=eco.role_policy,
+                    conversation_history=merged_history,
+                    conversation_summary=summary,
                 )
 
             graph = build_agent_graph(
@@ -1153,8 +1178,10 @@ class ExecutionPipeline:
             steps.append(
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
+            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            routing_query = self._build_routing_query(req.message, merged_history)
             routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
-                ctx, agent, eco, tools_by_id, req.message
+                ctx, agent, eco, tools_by_id, routing_query
             )
             steps.append(routing_step)
             accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
@@ -1168,7 +1195,6 @@ class ExecutionPipeline:
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
             runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
-            merged_history, summary = await self._load_history_and_summary(ctx, req.history)
             llm_messages = self._build_llm_messages(
                 system_prompt,
                 merged_history,
@@ -1343,18 +1369,17 @@ class ExecutionPipeline:
                     run_ctx=ctx,
                     llm_holder={},
                     role_policy=eco.role_policy,
+                    conversation_history=merged_history,
+                    conversation_summary=summary,
                 )
                 stream_handoffs = [handoff]
                 if handoff.status == "pending_approval":
                     raw_p = handoff.metadata.get("pending_approval")
                     if isinstance(raw_p, dict):
                         stream_pending_approval = PendingApproval.model_validate(raw_p)
-                        direct_reply = (
-                            f"Thao tác '{stream_pending_approval.tool_name}' tại '{agent.id}' đang chờ phê duyệt "
-                            f"(approval_id={stream_pending_approval.approval_id})."
-                        )
+                        direct_reply = format_pending_approval_message(stream_pending_approval)
                     else:
-                        direct_reply = f"Thao tác tại '{agent.id}' đang chờ phê duyệt."
+                        direct_reply = format_pending_approval_message(None)
                 elif handoff.status == "error":
                     direct_reply = f"Không thể hoàn tất yêu cầu: {handoff.error or 'lỗi xử lý'}."
                 elif handoff.status == "denied":

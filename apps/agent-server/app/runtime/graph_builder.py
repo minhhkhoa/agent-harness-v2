@@ -23,7 +23,11 @@ from app.runtime.graph_schemas import (
     TargetResolution,
 )
 from app.runtime.handoff import validate_handoff
-from app.runtime.hitl import RedisApprovalStore, make_hitl_tool_runner
+from app.runtime.hitl import (
+    RedisApprovalStore,
+    format_pending_approval_message,
+    make_hitl_tool_runner,
+)
 from app.runtime.virtual_workers import (
     ToolRunnerFn,
     get_virtual_worker_spec,
@@ -101,6 +105,34 @@ def _build_supervisor_system_prompt(
         lines.append(pre_rag_context.strip())
 
     return "\n".join(lines)
+
+
+def _extract_conversation_context(
+    state_messages: list[dict[str, Any]] | None,
+    max_history_messages: int = 0,
+) -> list[dict[str, Any]]:
+    #//- tách tóm tắt và các lượt hội thoại gần nhất từ state.messages (bỏ system prompt gốc và câu user cuối để tránh lặp)
+    if not state_messages:
+        return []
+    summary_msgs: list[dict[str, Any]] = []
+    dialogue_msgs: list[dict[str, Any]] = []
+    for msg in state_messages:
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "")
+        if not content.strip():
+            continue
+        if role == "system":
+            if "<conversation_summary>" in content:
+                summary_msgs.append({"role": "system", "content": content})
+            continue
+        if role in ("user", "assistant"):
+            dialogue_msgs.append({"role": role, "content": content})
+    #//- bỏ tin nhắn user cuối cùng vì supervisor_node sẽ gắn user_message hiện tại ở cuối mảng
+    if dialogue_msgs and dialogue_msgs[-1]["role"] == "user":
+        dialogue_msgs = dialogue_msgs[:-1]
+    if max_history_messages > 0 and len(dialogue_msgs) > max_history_messages:
+        dialogue_msgs = dialogue_msgs[-max_history_messages:]
+    return [*summary_msgs, *dialogue_msgs]
 
 
 def _format_handoffs_summary(handoffs: list[StructuredHandoff]) -> str:
@@ -214,9 +246,11 @@ def build_agent_graph(
             pre_rag_context=state.get("pre_rag_context"),
         )
         user_message = (state.get("user_message") or "").strip()
-        #//- single-turn flattening: chỉ đưa system catalog + câu hỏi hiện tại để giữ supervisor gọn nhẹ
+        #//- giữ tóm tắt và cửa sổ hội thoại gần nhất để supervisor không mất ngữ cảnh giữa các lượt
+        recent_context = _extract_conversation_context(state.get("messages"))
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
+            *recent_context,
             {"role": "user", "content": user_message},
         ]
         tools = [_build_handoff_tool_schema(allowed_targets)] if allowed_targets else None
@@ -393,16 +427,8 @@ def build_agent_graph(
             }
         if last.status == "pending_approval":
             pending = state.get("pending_approval")
-            if pending is not None:
-                return {
-                    "final_reply": (
-                        f"Thao tác '{pending.tool_name}' tại '{last.to_agent}' đang chờ phê duyệt "
-                        f"(approval_id={pending.approval_id})."
-                    ),
-                    "should_stop": True,
-                }
             return {
-                "final_reply": f"Thao tác tại '{last.to_agent}' đang chờ người dùng phê duyệt.",
+                "final_reply": format_pending_approval_message(pending),
                 "should_stop": True,
             }
 

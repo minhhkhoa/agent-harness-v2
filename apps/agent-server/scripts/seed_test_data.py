@@ -149,7 +149,7 @@ def _commerce_tools() -> list[ToolMetadata]:
                 "required": ["start_date", "end_date"],
             },
             access_level="read",
-            allowed_roles=["manager", "admin", "owner", "super_admin"],
+            allowed_roles=["manager", "admin"],
             source="http",
             execution_mode="proxy",
             endpoint=f"{base_url}/reports/sales",
@@ -233,7 +233,8 @@ def _commerce_tools() -> list[ToolMetadata]:
                 "required": ["sku", "delta", "reason"],
             },
             access_level="write",
-            allowed_roles=["warehouse", "manager", "admin", "owner"],
+            allowed_roles=["staff", "manager", "admin"],
+            requires_hitl=True,
             source="http",
             execution_mode="proxy",
             endpoint=f"{base_url}/inventory/adjust",
@@ -327,7 +328,7 @@ def _commerce_tools() -> list[ToolMetadata]:
                 "required": ["customer_id", "reason"],
             },
             access_level="destructive",
-            allowed_roles=["admin", "owner", "super_admin"],
+            allowed_roles=["admin"],
             requires_hitl=True,
             source="http",
             execution_mode="proxy",
@@ -375,6 +376,7 @@ def _build_commerce_payloads() -> list[SyncPayload]:
             name="Trợ lý CSKH & Tư vấn",
             description="Hỗ trợ khách hàng tìm sản phẩm, kiểm tra tồn kho, tra cứu đơn hàng và giải đáp chính sách đổi trả.",
             access_level="PUBLIC",
+            allowed_roles=["guest", "customer"],
             system_prompt=(
                 "Bạn là Trợ lý CSKH của cửa hàng thương mại điện tử mẫu. "
                 "Trả lời ngắn gọn, lịch sự bằng tiếng Việt có dấu. "
@@ -389,7 +391,7 @@ def _build_commerce_payloads() -> list[SyncPayload]:
             name="Trợ lý Vận hành & Kho",
             description="Hỗ trợ nhân viên xử lý đơn hàng, cập nhật tồn kho, gửi thông báo khách hàng và xem báo cáo (theo quyền).",
             access_level="INTERNAL",
-            allowed_roles=["staff", "support", "warehouse", "manager", "admin", "owner"],
+            allowed_roles=["staff", "manager"],
             system_prompt=(
                 "Bạn là Trợ lý Vận hành nội bộ. "
                 "Hỗ trợ kiểm tra tồn kho, cập nhật trạng thái đơn và điều chỉnh kho chính xác theo quy trình. "
@@ -404,7 +406,7 @@ def _build_commerce_payloads() -> list[SyncPayload]:
             name="Trợ lý Quản trị Điều hành",
             description="Agent quyền cao nhất cho quản trị viên: toàn quyền xem báo cáo, hủy đơn, hoàn tiền và khóa tài khoản.",
             access_level="ADMIN",
-            allowed_roles=["admin", "owner", "super_admin"],
+            allowed_roles=["admin"],
             system_prompt=(
                 "Bạn là Trợ lý Điều hành cấp cao dành riêng cho quản trị viên. "
                 "Ưu tiên số liệu rõ ràng, ngắn gọn, luôn cảnh báo các thao tác nhạy cảm có requires_hitl trước khi thực thi."
@@ -416,20 +418,16 @@ def _build_commerce_payloads() -> list[SyncPayload]:
     ]
 
     role_policy = RolePolicy(
-        admin_roles=["admin", "owner", "super_admin"],
-        internal_roles=["staff", "support", "warehouse", "manager"],
+        admin_roles=["admin"],
+        internal_roles=["staff", "manager"],
         role_tool_access={
             "guest": ["read"],
             "customer": ["read"],
             "staff": ["read", "write"],
-            "support": ["read", "write"],
-            "warehouse": ["read", "write"],
             "manager": ["read", "write"],
             "admin": ["read", "write", "destructive"],
-            "owner": ["read", "write", "destructive"],
-            "super_admin": ["read", "write", "destructive"],
         },
-        metadata={"note": "cấu hình rbac chuẩn cho commerce_demo"},
+        metadata={"note": "cấu hình rbac chuẩn đồng bộ với ui cho commerce_demo"},
     )
 
     guardrails_policy = GuardrailsPolicy(

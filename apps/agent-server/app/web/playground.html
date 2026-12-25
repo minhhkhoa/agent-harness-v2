@@ -81,14 +81,14 @@
         </div>
         <div class="field">
           <label for="roleCode">role_code (tùy chọn)</label>
-          <input id="roleCode" list="rolePresets" placeholder="vd: guest, staff, admin" />
-          <datalist id="rolePresets">
-            <option value="guest">Khách (chỉ read)</option>
-            <option value="customer">Khách hàng (chỉ read)</option>
-            <option value="staff">Nhân viên (read + write)</option>
-            <option value="manager">Quản lý (read + write + report)</option>
-            <option value="admin">Admin (full read/write/destructive)</option>
-          </datalist>
+          <select id="roleCode">
+            <option value="">— không gửi role —</option>
+            <option value="guest">guest — Khách (chỉ read)</option>
+            <option value="customer">customer — Khách hàng (chỉ read)</option>
+            <option value="staff">staff — Nhân viên (read + write)</option>
+            <option value="manager">manager — Quản lý (read + write + report)</option>
+            <option value="admin">admin — Admin (full read/write/destructive)</option>
+          </select>
         </div>
         <div class="field">
           <label for="channel">channel</label>

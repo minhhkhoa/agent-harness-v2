@@ -180,7 +180,10 @@ async def test_graph_pauses_destructive_tool_with_real_arguments() -> None:
     assert pending.tool_name == "search_web"
     assert pending.tool_arguments == {"query": "record_id=999"}
     assert pending.trace_id == "trace_hitl_1"
-    assert pending.approval_id in result["final_reply"]
+    assert pending.approval_id not in result["final_reply"]
+    assert "search_web" in result["final_reply"]
+    assert "record_id=999" in result["final_reply"]
+    assert "Phê duyệt" in result["final_reply"]
 
     saved = await store.get("proj_a", "loc_01", pending.approval_id)
     assert saved is not None

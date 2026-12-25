@@ -326,3 +326,44 @@ async def test_graph_worker_500_stops_immediately_anti_loop() -> None:
     assert result["handoffs"][0].status == "error"
     assert "500" in result["final_reply"]
     assert result["should_stop"] is True
+
+
+async def test_graph_supervisor_preserves_conversation_context() -> None:
+    #//- supervisor nhận summary và các lượt hội thoại gần nhất, bỏ system prompt agent gốc và không lặp user cuối
+    agents = _make_agents()
+    target = resolve_target(
+        accessible_agents=agents,
+        routing_decision=RoutingDecision(intent="COMPLEX", confidence=0.9, matched_layer="regex"),
+    )
+    llm = _StubLLMGateway([LLMResponse(content="Bạn vừa hỏi về đơn ORD-1002.")])
+    graph = build_agent_graph(
+        ctx=_make_ctx(),
+        llm_gateway=llm,
+        accessible_agents=agents,
+        target_resolution=target,
+        tool_runner=_noop_tool_runner,
+        direct_agent_runner=lambda a, s, c: None,  # type: ignore[arg-type, return-value]
+        db_worker_runner=_noop_db_worker,
+    )
+    state_messages = [
+        {"role": "system", "content": "system prompt gốc của agent khác"},
+        {"role": "system", "content": "<conversation_summary>\nKhách quan tâm đơn ORD-1002.\n</conversation_summary>"},
+        {"role": "user", "content": "Kiểm tra đơn ORD-1002"},
+        {"role": "assistant", "content": "Đơn ORD-1002 đang giao."},
+        {"role": "user", "content": "Tôi vừa hỏi đơn nào?"},
+    ]
+    result = await graph.ainvoke(
+        {
+            "messages": state_messages,
+            "user_message": "Tôi vừa hỏi đơn nào?",
+            "target_resolution": target,
+        }
+    )
+    assert result["final_reply"] == "Bạn vừa hỏi về đơn ORD-1002."
+    sent = llm.calls[0]["messages"]
+    assert sent[0]["role"] == "system"
+    assert "system prompt gốc" not in sent[0]["content"]
+    assert any("<conversation_summary>" in m["content"] for m in sent)
+    assert any(m["role"] == "user" and m["content"] == "Kiểm tra đơn ORD-1002" for m in sent)
+    assert any(m["role"] == "assistant" and m["content"] == "Đơn ORD-1002 đang giao." for m in sent)
+    assert sum(1 for m in sent if m["role"] == "user" and m["content"] == "Tôi vừa hỏi đơn nào?") == 1

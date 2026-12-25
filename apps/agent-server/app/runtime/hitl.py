@@ -42,6 +42,18 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def format_pending_approval_message(pending: PendingApproval | None) -> str:
+    #//- tạo thông báo xác nhận hitl rõ ràng, không lộ tên agent nội bộ hay mã approval_id thô trong lời thoại
+    if pending is None:
+        return "Thao tác này cần bạn xác nhận trước khi thực hiện. Vui lòng bấm **Phê duyệt** để tiếp tục hoặc **Từ chối** để hủy."
+    lines = ["Thao tác này cần bạn xác nhận trước khi thực hiện:", f"- **Hành động:** `{pending.tool_name}`"]
+    for key, value in (pending.tool_arguments or {}).items():
+        lines.append(f"- **{key}:** `{value}`")
+    lines.append("")
+    lines.append("Vui lòng bấm **Phê duyệt** để thực hiện hoặc **Từ chối** để hủy.")
+    return "\n".join(lines)
+
+
 def _approval_key(prefix: str, project_code: str, tenant_id: str, approval_id: str) -> str:
     #//- tạo key redis cô lập theo (project_code, tenant_id, approval_id) chống injection dấu ':'
     project = _normalize_segment(project_code, "project_code")

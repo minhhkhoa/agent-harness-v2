@@ -79,6 +79,12 @@ $("input").addEventListener("keydown", (ev) => {
   $(id).addEventListener("input", scheduleLoadAgents);
 });
 
+//- tự tạo session mới và làm sạch khung chat khi đổi role_code trên playground để tránh nhiễm ngữ cảnh hoặc nhìn nhầm phiên
+$("roleCode").addEventListener("change", () => {
+  newSession();
+  clearChatUI();
+});
+
 const savedApiKey = localStorage.getItem("ahv2_api_key");
 const savedLogsKey = localStorage.getItem("ahv2_logs_key");
 const savedProject = localStorage.getItem("ahv2_project");

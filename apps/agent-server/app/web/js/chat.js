@@ -74,20 +74,23 @@ export function attachMeta(msgRef, info) {
   txt.innerHTML = `<span class="mono">${(info.trace_id || "").slice(0, 8)}</span> · ${info.agent_id || "-"} · ${info.model || "-"} · <strong>${u.total_tokens ?? 0}</strong> tok${callsTxt} (cache ${u.cached_tokens ?? 0})`;
   msgRef.metaEl.appendChild(txt);
 
-  //- hiển thị nút phê duyệt / từ chối trực tiếp khi lượt chạy tạm dừng chờ hitl
+  //- hiển thị nút phê duyệt / từ chối nổi bật ngay trong bubble khi lượt chạy tạm dừng chờ hitl
   const pendingId = execStep && execStep.metadata ? execStep.metadata.pending_approval_id : null;
   if (pendingId) {
-    const hitlWrap = document.createElement("span");
-    hitlWrap.style.cssText = "display:inline-flex;gap:6px;margin-left:8px;";
+    const hitlWrap = document.createElement("div");
+    hitlWrap.style.cssText = "display:flex;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);align-items:center;";
     const approveBtn = document.createElement("button");
-    approveBtn.className = "btn btn-sm";
+    approveBtn.className = "btn btn-primary btn-sm";
     approveBtn.textContent = "Phê duyệt";
     const rejectBtn = document.createElement("button");
-    rejectBtn.className = "btn btn-ghost btn-sm";
+    rejectBtn.className = "btn btn-danger btn-sm";
     rejectBtn.textContent = "Từ chối";
+    const statusNote = document.createElement("span");
+    statusNote.style.cssText = "font-size:12px;color:var(--muted);";
     const sendDecision = async (decision) => {
       approveBtn.disabled = true;
       rejectBtn.disabled = true;
+      statusNote.textContent = "Đang xử lý...";
       try {
         const res = await fetch("/api/agent/resume", {
           method: "POST",
@@ -105,15 +108,25 @@ export function attachMeta(msgRef, info) {
           }),
         });
         const data = await res.json();
+        if (res.ok) {
+          statusNote.textContent = decision === "approve" ? "Đã phê duyệt" : "Đã từ chối";
+        } else {
+          statusNote.textContent = `Lỗi (${res.status})`;
+          approveBtn.disabled = false;
+          rejectBtn.disabled = false;
+        }
         createMsgBubble("assistant", res.ok ? (data.reply || `HITL: ${data.status}`) : `Lỗi HITL (${res.status}): ${data.message || JSON.stringify(data)}`);
       } catch (err) {
+        statusNote.textContent = "Lỗi kết nối";
+        approveBtn.disabled = false;
+        rejectBtn.disabled = false;
         createMsgBubble("assistant", `Lỗi gọi /api/agent/resume: ${err}`);
       }
     };
     approveBtn.onclick = () => sendDecision("approve");
     rejectBtn.onclick = () => sendDecision("reject");
-    hitlWrap.append(approveBtn, rejectBtn);
-    msgRef.metaEl.appendChild(hitlWrap);
+    hitlWrap.append(approveBtn, rejectBtn, statusNote);
+    msgRef.bubble.appendChild(hitlWrap);
   }
 
   if (Array.isArray(info.steps) && info.steps.length) {

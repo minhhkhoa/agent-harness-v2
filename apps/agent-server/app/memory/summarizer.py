@@ -29,7 +29,7 @@ _SUMMARIZER_SYSTEM_PROMPT = (
     "or live metrics that must be fetched fresh. "
     "Keep the summary in the same primary language as the conversation without filler greetings."
 )
-_MAX_ASSISTANT_SUMMARY_CHARS = 200
+_MAX_ASSISTANT_SUMMARY_CHARS = 800
 
 
 class CheckpointStore(Protocol):
