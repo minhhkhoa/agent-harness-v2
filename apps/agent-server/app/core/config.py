@@ -117,6 +117,46 @@ class Settings(BaseSettings):
         description="tắt chế độ thinking cho tier 3 khi provider hỗ trợ tham số extra_body thinking.type=disabled",
     )
 
+    #//- cấu hình kết nối ragflow và knowledge-server (slice 8)
+    ragflow_api_url: str | None = Field(
+        default=None,
+        description="url gốc của ragflow api (vd: http://localhost:9380)",
+    )
+    ragflow_api_key: str | None = Field(
+        default=None,
+        description="api key gọi ragflow retrieval/datasets api",
+    )
+    knowledge_server_url: str | None = Field(
+        default=None,
+        description="url gốc của knowledge-server (vd: http://localhost:4008)",
+    )
+    knowledge_api_key: str | None = Field(
+        default=None,
+        description="api key gọi knowledge-server nội bộ",
+    )
+    rag_top_k: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="số chunk tri thức tối đa trả về cho mỗi truy vấn rag",
+    )
+    rag_similarity_threshold: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description="ngưỡng điểm tương đồng tối thiểu khi lọc kết quả rag",
+    )
+    rag_timeout_seconds: float = Field(
+        default=10.0,
+        gt=0.0,
+        description="thời gian chờ tối đa (giây) cho mỗi request retrieval sang ragflow/knowledge-server",
+    )
+    rag_cache_ttl_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="ttl cache kết quả rag trên redis (giây); 0 là tắt cache",
+    )
+
     def require_api_key(self) -> str:
         #//- fail-fast nếu thiếu api key khi bảo vệ endpoint nội bộ
         value = (self.api_key or "").strip()

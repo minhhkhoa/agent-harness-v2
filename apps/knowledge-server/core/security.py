@@ -1,4 +1,5 @@
 import logging
+import secrets
 from typing import Optional
 from fastapi import Request, HTTPException, status, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
@@ -53,7 +54,7 @@ async def verify_client_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if key != settings.API_KEY:
+    if not settings.API_KEY or not secrets.compare_digest(key, settings.API_KEY):
         logger.warning(f"[SECURITY] Từ chối truy cập endpoint '{request.url.path}': API Key không chính xác.")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

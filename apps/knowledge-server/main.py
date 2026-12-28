@@ -1,4 +1,6 @@
+#//- điểm khởi chạy chính của dịch vụ knowledge-server microservice
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 #//- tự động thêm thư mục hiện tại vào sys.path nếu chạy trực tiếp
@@ -9,38 +11,49 @@ if str(_current_dir) not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
-from api.v1.router import api_v1_router, api_v1_compat_router
+from api.v1.router import api_v1_router
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    #//- kiểm tra các biến môi trường bảo mật bắt buộc trước khi nhận request
+    settings.validate_required_secrets()
+    yield
+
 
 #//- khởi tạo ứng dụng fastapi cho knowledge-server
 app = FastAPI(
     title="Knowledge Server Microservice",
     version="1.0.0",
     description="Knowledge parsing, document normalization and RAG indexing engine.",
+    lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+#//- chỉ bật cors theo danh sách origin cấu hình tường minh, tránh wildcard kèm credentials
+_cors_origins = settings.cors_origins_list()
+if _cors_origins:
+    _allow_wildcard = "*" in _cors_origins
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=not _allow_wildcard,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-#//- gắn router api v1 chuẩn và router tương thích ngược
+#//- gắn duy nhất router api v1 chuẩn, không giữ router tương thích ngược
 app.include_router(api_v1_router)
-app.include_router(api_v1_compat_router)
 
-#//- kiểm tra trạng thái hoạt động của knowledge-server
+
+#//- kiểm tra trạng thái hoạt động của knowledge-server (không lộ thông tin hạ tầng db)
 @app.get("/health")
 def health_check():
     return {
         "status": "healthy",
         "service": "knowledge_server",
         "port": settings.PORT,
-        "mysql_host": settings.MYSQL_HOST,
-        "mysql_port": settings.MYSQL_PORT,
-        "mysql_database": settings.MYSQL_DATABASE,
     }
+
 
 if __name__ == "__main__":
     import uvicorn
