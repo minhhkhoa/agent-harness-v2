@@ -115,6 +115,22 @@
         </div>
         <button class="btn btn-sm" type="button" onclick="toggleAgentDetail()">Xem thông tin agent</button>
       </div>
+
+      <div class="side-divider"></div>
+
+      <div class="side-group">
+        <div class="side-title">
+          <span>Demo Tools</span>
+          <span id="demoToolsCount" class="demo-tool-count">0/0 bật</span>
+        </div>
+        <div class="demo-tool-actions">
+          <button class="btn btn-sm" type="button" onclick="enableAllDemoTools()">Bật hết</button>
+          <button class="btn btn-sm" type="button" onclick="disableAllDemoTools()">Tắt hết</button>
+        </div>
+        <div id="demoToolsList" class="demo-tool-list">
+          <div class="demo-tool-empty">Chưa nạp tool.</div>
+        </div>
+      </div>
     </aside>
 
     <div class="workspace">
@@ -124,6 +140,7 @@
           <span class="badge accent" id="bannerLevel">AUTO</span>
           <span class="agent-name" id="bannerAgentName">Tự chọn theo RBAC</span>
           <span class="agent-sub" id="bannerAgentSub">demo / default</span>
+          <span class="badge warn" id="bannerDisabledTools" style="display:none;"></span>
           <button class="btn btn-sm" style="margin-left:auto;" onclick="toggleAgentDetail(true)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
             Chi tiết agent &amp; tools
@@ -136,6 +153,7 @@
             <h4>Sẵn sàng kiểm thử Agent</h4>
             <p>Nhập tin nhắn bên dưới để test Sync hoặc SSE Stream. Mọi lượt chạy đều được ghi trace từng bước ở tab <strong>Logs &amp; Traces</strong>.</p>
             <div class="quick-prompts">
+              <button class="btn btn-sm" onclick="useQuickPrompt('(987654321 * 123456789) / 73 + 918273.45 bằng bao nhiêu?')">Demo Math (số lớn)</button>
               <button class="btn btn-sm" onclick="useQuickPrompt('Xin chào, hôm nay bạn khỏe không?')">CHITCHAT</button>
               <button class="btn btn-sm" onclick="useQuickPrompt('Tính giúp mình 1500000 * 1.08 - 50000')">MATH</button>
               <button class="btn btn-sm" onclick="useQuickPrompt('Hôm nay là ngày mấy, 7 ngày nữa là thứ mấy?')">DATE</button>
@@ -307,6 +325,24 @@
     </div>
     <div id="agentDrawerBody" class="drawer-body"></div>
   </aside>
+
+  <!-- Modal xem chi tiết các field & JSON Schema gửi lên LLM -->
+  <div id="toolSchemaBackdrop" class="schema-backdrop" onclick="closeToolSchemaModal()"></div>
+  <div id="toolSchemaModal" class="schema-modal" role="dialog" aria-modal="true" aria-labelledby="toolSchemaTitle">
+    <div class="schema-modal-head">
+      <div>
+        <div class="schema-modal-eyebrow">Tool Contract &amp; LLM Function Schema</div>
+        <h3 id="toolSchemaTitle" class="mono">calculate_math</h3>
+      </div>
+      <div class="schema-modal-actions">
+        <button class="btn btn-sm" type="button" onclick="copyToolSchemaJson()">Copy JSON</button>
+        <button class="icon-btn" type="button" onclick="closeToolSchemaModal()" aria-label="Đóng" title="Đóng (Esc)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="toolSchemaBody" class="schema-modal-body"></div>
+  </div>
 
   <script src="/playground/static/vendor/marked.min.js"></script>
   <script src="/playground/static/vendor/purify.min.js"></script>

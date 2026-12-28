@@ -2,6 +2,7 @@
 import { $, state, getApiKey, setStatus, markNewLog } from "./state.js";
 import { getRoutingStep, getExecutionStep, buildRoutingChipRow, buildWaterfallElement } from "./routing.js";
 import { switchTab } from "./logs.js";
+import { getActiveDisabledToolsList } from "./demo_tools.js";
 
 export function useQuickPrompt(text) {
   $("input").value = text;
@@ -166,6 +167,7 @@ export function buildChatPayload() {
   const apiKey = getApiKey();
   const sessionId = $("sessionId").value.trim() || "sess_default";
   $("sessionId").value = sessionId;
+  const disabledTools = getActiveDisabledToolsList();
   return {
     apiKey,
     body: {
@@ -176,6 +178,7 @@ export function buildChatPayload() {
       agent_id: $("agentSelect").value || null,
       channel: $("channel").value,
       message: $("input").value.trim(),
+      metadata: disabledTools.length ? { disabled_tools: disabledTools } : {},
     },
   };
 }

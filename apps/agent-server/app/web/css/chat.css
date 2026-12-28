@@ -170,4 +170,73 @@
     .badge.intent-MATH, .badge.intent-DATE { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
     .badge.intent-IMAGE_ANALYSIS { background: rgba(236, 72, 153, 0.16); color: #f9a8d4; border-color: rgba(236, 72, 153, 0.35); }
     .badge.intent-COMPLEX { background: rgba(168, 85, 247, 0.18); color: #e9d5ff; border-color: rgba(168, 85, 247, 0.4); }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
+
+    /*//- khu vực demo bật/tắt tool trên sidebar và modal xem schema*/
+    .demo-tool-count { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .demo-tool-actions { display: flex; gap: 6px; }
+    .demo-tool-actions .btn { flex: 1; justify-content: center; }
+    .demo-tool-list {
+      display: flex; flex-direction: column; gap: 5px;
+      max-height: 220px; overflow-y: auto; padding-right: 2px;
+    }
+    .demo-tool-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 5px 7px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--bg); font-size: 12px;
+    }
+    .demo-tool-item.is-disabled { opacity: 0.55; border-style: dashed; }
+    .demo-tool-toggle {
+      display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; cursor: pointer;
+    }
+    .demo-tool-toggle input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+    .demo-tool-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+    .demo-tool-empty { font-size: 11.5px; color: var(--muted); padding: 4px 2px; }
+    .btn-xs { padding: 2px 6px; font-size: 11px; border-radius: 5px; flex-shrink: 0; }
+
+    .schema-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.68); z-index: 80;
+      display: none;
+    }
+    .schema-backdrop.open { display: block; }
+    .schema-modal {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: min(680px, 92vw); max-height: 84vh; z-index: 85;
+      background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      display: none; flex-direction: column; overflow: hidden;
+    }
+    .schema-modal.open { display: flex; }
+    .schema-modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 16px; border-bottom: 1px solid var(--border);
+    }
+    .schema-modal-head h3 { margin: 2px 0 0; font-size: 15px; }
+    .schema-modal-eyebrow { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .schema-modal-actions { display: flex; align-items: center; gap: 6px; }
+    .schema-modal-body {
+      padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    }
+    .schema-meta-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+      padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 12px; color: var(--text-2);
+    }
+    .schema-meta-grid span { color: var(--muted); }
+    .schema-section { display: flex; flex-direction: column; gap: 6px; }
+    .schema-section-title { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .schema-desc-box {
+      padding: 9px 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 12.5px; line-height: 1.5; color: var(--text);
+    }
+    .schema-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .schema-table th, .schema-table td {
+      padding: 6px 8px; border: 1px solid var(--border); text-align: left;
+    }
+    .schema-table th { background: var(--bg); color: var(--muted); font-weight: 600; }
+    .schema-json-pre {
+      margin: 0; padding: 11px 12px; border-radius: 8px; background: #0b1120;
+      border: 1px solid var(--border-strong); font-family: var(--mono); font-size: 12px;
+      line-height: 1.5; overflow-x: auto; color: #e2e8f0;
+    }
 

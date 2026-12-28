@@ -1,6 +1,7 @@
 //- nạp danh sách agent, tool từ redis kèm 6 built-in mặc định của hệ thống
 import { $, state, getApiKey, setStatus } from "./state.js";
 import { renderAgentDetail } from "./drawer.js";
+import { renderDemoToolsPanel } from "./demo_tools.js";
 
 export function updateAgentBanner() {
   const selectedId = $("agentSelect").value;
@@ -67,6 +68,7 @@ export async function loadAgents() {
     if (prev && state.loadedAgents.some((a) => a.id === prev)) select.value = prev;
     else if (state.loadedAgents.length === 1) select.value = state.loadedAgents[0].id;
     updateAgentBanner();
+    renderDemoToolsPanel();
     setStatus(`Đã nạp ${state.loadedAgents.length} agent (${project}/${tenant})`);
     if ($("agentDetailBox").classList.contains("open")) renderAgentDetail(true);
   } catch (err) {
@@ -81,6 +83,7 @@ export function scheduleLoadAgents() {
 
 export function onAgentChanged() {
   updateAgentBanner();
+  renderDemoToolsPanel();
   if ($("agentDetailBox").classList.contains("open")) renderAgentDetail();
 }
 

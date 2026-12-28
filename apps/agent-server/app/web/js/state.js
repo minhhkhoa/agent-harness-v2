@@ -6,6 +6,7 @@ export const state = {
   loadedAgents: [],
   loadedTools: [],
   builtinTools: [],
+  disabledTools: new Set(),
   allTraces: [],
   traceFilter: "all",
   traceSessionFilter: "",

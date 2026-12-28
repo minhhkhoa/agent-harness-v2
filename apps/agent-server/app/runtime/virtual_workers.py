@@ -83,10 +83,14 @@ def _tool_contract_to_openai_schema(contract: ToolContract) -> dict[str, Any]:
     }
 
 
-def _select_worker_tools(spec: VirtualWorkerSpec) -> list[ToolContract]:
-    #//- lọc đúng tập built-in tool thuộc phạm vi được phép của worker
+def _select_worker_tools(
+    spec: VirtualWorkerSpec,
+    disabled_tools: frozenset[str] | None = None,
+) -> list[ToolContract]:
+    #//- lọc đúng tập built-in tool thuộc phạm vi được phép của worker và bỏ qua các tool bị tắt
     allowed = set(spec.tool_names)
-    return [c for c in get_builtin_tool_contracts() if c.name in allowed]
+    blocked = disabled_tools or frozenset()
+    return [c for c in get_builtin_tool_contracts() if c.name in allowed and c.name not in blocked]
 
 
 async def run_virtual_worker(
@@ -99,6 +103,7 @@ async def run_virtual_worker(
     from_agent: str = "supervisor",
     task_context: str | None = None,
     max_tool_output_chars: int = 2000,
+    disabled_tools: frozenset[str] | None = None,
 ) -> StructuredHandoff:
     #//- chạy 1 virtual worker trong context cô lập hoàn toàn và trả về StructuredHandoff json
     spec = get_virtual_worker_spec(worker_name)
@@ -121,7 +126,7 @@ async def run_virtual_worker(
             error="task must not be empty",
         )
 
-    worker_tools = _select_worker_tools(spec)
+    worker_tools = _select_worker_tools(spec, disabled_tools=disabled_tools)
     allowed_tool_names = {tool.name for tool in worker_tools}
     openai_tools = [_tool_contract_to_openai_schema(tool) for tool in worker_tools]
 
@@ -138,7 +143,7 @@ async def run_virtual_worker(
     try:
         first_response = await llm_gateway.invoke(
             messages=messages,
-            tools=openai_tools,
+            tools=openai_tools or None,
             context=ctx,
             feature=spec.name,
         )

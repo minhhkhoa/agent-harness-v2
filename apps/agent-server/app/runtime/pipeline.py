@@ -416,20 +416,45 @@ class ExecutionPipeline:
             bool(triggered),
         )
 
+    @staticmethod
+    def _extract_disabled_tools(metadata: dict[str, Any] | None) -> frozenset[str]:
+        #//- trích xuất danh sách tên tool bị tắt tạm thời từ metadata.disabled_tools (chỉ thu hẹp, không nới quyền rbac)
+        if not isinstance(metadata, dict):
+            return frozenset()
+        raw = metadata.get("disabled_tools")
+        if not isinstance(raw, list):
+            return frozenset()
+        return frozenset(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
+
+    def _resolve_runtime_time_message(
+        self,
+        ctx: ExecutionContext,
+        disabled_tools: frozenset[str] | None = None,
+    ) -> str | None:
+        #//- bỏ qua việc tiêm ngày giờ vào prompt khi get_current_time bị tắt để demo rõ chế độ không có tool
+        if disabled_tools and "get_current_time" in disabled_tools:
+            return None
+        return self._prompt_builder.build_runtime_time_message(ctx.timezone)
+
     def _merge_agent_tool_contracts(
         self,
         ctx: ExecutionContext,
         agent: AgentMetadata,
         tools_by_id: dict[str, ToolMetadata],
+        disabled_tools: frozenset[str] | None = None,
     ) -> dict[str, ToolContract]:
-        #//- nạp mặc định các built-in tools rồi phủ tool của agent trên redis (trùng tên thì redis thắng)
+        #//- nạp mặc định các built-in tools rồi phủ tool của agent trên redis (trùng tên thì redis thắng), sau đó lọc bỏ tool bị tắt
+        blocked = disabled_tools or frozenset()
         merged_by_name: dict[str, ToolContract] = {
-            contract.name: contract for contract in get_builtin_tool_contracts()
+            contract.name: contract
+            for contract in get_builtin_tool_contracts()
+            if contract.name not in blocked
         }
         for tid in agent.tool_ids:
             if tid in tools_by_id:
                 contract = ToolContract.from_metadata(tools_by_id[tid], project_code=ctx.project_code)
-                merged_by_name[contract.name] = contract
+                if contract.name not in blocked:
+                    merged_by_name[contract.name] = contract
         return merged_by_name
 
     def _build_agent_inventory(
@@ -437,11 +462,12 @@ class ExecutionPipeline:
         ctx: ExecutionContext,
         accessible_agents: list[AgentMetadata],
         tools_by_id: dict[str, ToolMetadata],
+        disabled_tools: frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
         #//- xuất danh sách agent và công cụ được nạp trong phiên để hiển thị ở tab agents & tools trên /logs
         inventory: list[dict[str, Any]] = []
         for ag in accessible_agents:
-            contracts = self._merge_agent_tool_contracts(ctx, ag, tools_by_id)
+            contracts = self._merge_agent_tool_contracts(ctx, ag, tools_by_id, disabled_tools=disabled_tools)
             inventory.append(
                 {
                     "id": ag.id,
@@ -494,9 +520,12 @@ class ExecutionPipeline:
         role_policy: RolePolicy | None = None,
         conversation_history: list[ChatMessage] | None = None,
         conversation_summary: str | None = None,
+        disabled_tools: frozenset[str] | None = None,
     ) -> StructuredHandoff:
         #//- thực thi 1 db worker cô lập dùng chung cho cả run_sync và run_stream (bọc sẵn chốt hitl)
-        worker_tools = self._merge_agent_tool_contracts(run_ctx, target_agent, tools_by_id)
+        worker_tools = self._merge_agent_tool_contracts(
+            run_ctx, target_agent, tools_by_id, disabled_tools=disabled_tools
+        )
         #//- nếu lean supervisor không chỉ định selected_tools thì lọc động theo intent/bm25 + rbac đúng trên tập tool của agent đích
         effective_tool_names: list[str]
         if approved_tools:
@@ -703,10 +732,13 @@ class ExecutionPipeline:
         ecosystem: EcosystemResponse,
         tools_by_id: dict[str, ToolMetadata],
         query: str,
+        disabled_tools: frozenset[str] | None = None,
     ) -> tuple[TraceStep, RoutingDecision, dict[str, ToolContract]]:
         #//- lọc rbac tầng tool và phân loại intent động trên chính tập tool gắn cho agent
         t0 = time.perf_counter()
-        merged_by_name = self._merge_agent_tool_contracts(ctx, agent, tools_by_id)
+        merged_by_name = self._merge_agent_tool_contracts(
+            ctx, agent, tools_by_id, disabled_tools=disabled_tools
+        )
         agent_contracts = list(merged_by_name.values())
         decision, filter_result = self._tool_filter.filter(
             query,
@@ -761,6 +793,7 @@ class ExecutionPipeline:
                 "tool_scores": tool_scores_payload,
                 "selected_tools": filter_result.selected_tools,
                 "allowed_tools": filter_result.allowed_tools,
+                "disabled_tools": sorted(disabled_tools) if disabled_tools else [],
                 "denied_tools": filter_result.denied_tools,
                 "reason": filter_result.reason,
                 "router_latency_ms": decision.latency_ms,
@@ -865,9 +898,10 @@ class ExecutionPipeline:
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
             merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            disabled_tools = self._extract_disabled_tools(req.metadata)
             routing_query = self._build_routing_query(req.message, merged_history)
             routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
-                ctx, agent, eco, tools_by_id, routing_query
+                ctx, agent, eco, tools_by_id, routing_query, disabled_tools=disabled_tools
             )
             steps.append(routing_step)
             accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
@@ -880,7 +914,7 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
-            runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
+            runtime_time_msg = self._resolve_runtime_time_message(ctx, disabled_tools)
             llm_messages = self._build_llm_messages(
                 system_prompt,
                 merged_history,
@@ -922,6 +956,7 @@ class ExecutionPipeline:
                         role_policy=eco.role_policy,
                         conversation_history=merged_history,
                         conversation_summary=summary,
+                        disabled_tools=disabled_tools,
                     )
                     direct_handoffs_holder.append(handoff)
                     if handoff.status == "pending_approval":
@@ -962,6 +997,7 @@ class ExecutionPipeline:
                     role_policy=eco.role_policy,
                     conversation_history=merged_history,
                     conversation_summary=summary,
+                    disabled_tools=disabled_tools,
                 )
 
             graph = build_agent_graph(
@@ -977,6 +1013,7 @@ class ExecutionPipeline:
                 tools_by_name=merged_tools,
                 approval_store=self._approval_store,
                 trace_id=ctx.trace_id,
+                disabled_tools=disabled_tools,
             )
             graph_out = await graph.ainvoke(
                 {
@@ -1088,7 +1125,9 @@ class ExecutionPipeline:
                     latency_ms=total_ms,
                     steps=steps,
                     llm_calls_detail=list(meter.calls),
-                    agent_inventory=self._build_agent_inventory(ctx, accessible_agents, tools_by_id),
+                    agent_inventory=self._build_agent_inventory(
+                        ctx, accessible_agents, tools_by_id, disabled_tools=disabled_tools
+                    ),
                 ),
                 full_reply=reply,
             )
@@ -1179,9 +1218,10 @@ class ExecutionPipeline:
                 self._make_step("resolve_agent", tools_by_id, "completed", (time.perf_counter() - t0) * 1000, {"agent_id": agent.id})
             )
             merged_history, summary = await self._load_history_and_summary(ctx, req.history)
+            disabled_tools = self._extract_disabled_tools(req.metadata)
             routing_query = self._build_routing_query(req.message, merged_history)
             routing_step, routing_decision, merged_tools = self._route_and_filter_tools(
-                ctx, agent, eco, tools_by_id, routing_query
+                ctx, agent, eco, tools_by_id, routing_query, disabled_tools=disabled_tools
             )
             steps.append(routing_step)
             accessible_agents = filter_allowed_agents(ctx, eco.agents, eco.role_policy)
@@ -1194,7 +1234,7 @@ class ExecutionPipeline:
 
             t1 = time.perf_counter()
             system_prompt = self._prompt_builder.from_agent_and_context(agent, ctx)
-            runtime_time_msg = self._prompt_builder.build_runtime_time_message(ctx.timezone)
+            runtime_time_msg = self._resolve_runtime_time_message(ctx, disabled_tools)
             llm_messages = self._build_llm_messages(
                 system_prompt,
                 merged_history,
@@ -1311,6 +1351,7 @@ class ExecutionPipeline:
                         run_ctx=run_ctx,
                         llm_holder={},
                         role_policy=eco.role_policy,
+                        disabled_tools=disabled_tools,
                     )
 
                 graph = build_agent_graph(
@@ -1326,6 +1367,7 @@ class ExecutionPipeline:
                     tools_by_name=merged_tools,
                     approval_store=self._approval_store,
                     trace_id=ctx.trace_id,
+                    disabled_tools=disabled_tools,
                 )
                 graph_out = await graph.ainvoke(
                     {
@@ -1371,6 +1413,7 @@ class ExecutionPipeline:
                     role_policy=eco.role_policy,
                     conversation_history=merged_history,
                     conversation_summary=summary,
+                    disabled_tools=disabled_tools,
                 )
                 stream_handoffs = [handoff]
                 if handoff.status == "pending_approval":
@@ -1550,7 +1593,9 @@ class ExecutionPipeline:
                     latency_ms=total_ms,
                     steps=steps,
                     llm_calls_detail=stream_llm_calls_detail,
-                    agent_inventory=self._build_agent_inventory(ctx, accessible_agents, tools_by_id),
+                    agent_inventory=self._build_agent_inventory(
+                        ctx, accessible_agents, tools_by_id, disabled_tools=disabled_tools
+                    ),
                 ),
                 full_reply=full_reply,
             )

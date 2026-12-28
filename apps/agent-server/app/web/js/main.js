@@ -2,6 +2,16 @@
 import { $, newSession, toggleSidebar } from "./state.js";
 import { loadAgents, scheduleLoadAgents, onAgentChanged, updateAgentBanner } from "./agents.js";
 import { toggleAgentDetail, switchDrawerTab, copyAgentId } from "./drawer.js";
+import {
+  loadSavedDisabledTools,
+  renderDemoToolsPanel,
+  toggleDemoTool,
+  disableAllDemoTools,
+  enableAllDemoTools,
+  openToolSchemaModal,
+  closeToolSchemaModal,
+  copyToolSchemaJson,
+} from "./demo_tools.js";
 import { useQuickPrompt, clearChatUI, sendSync, sendStream, stopStream } from "./chat.js";
 import {
   switchTab,
@@ -34,6 +44,12 @@ Object.assign(window, {
   toggleAgentDetail,
   switchDrawerTab,
   copyAgentId,
+  toggleDemoTool,
+  disableAllDemoTools,
+  enableAllDemoTools,
+  openToolSchemaModal,
+  closeToolSchemaModal,
+  copyToolSchemaJson,
   useQuickPrompt,
   clearChatUI,
   sendSync,
@@ -61,8 +77,14 @@ Object.assign(window, {
 });
 
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && $("agentDetailBox").classList.contains("open")) {
-    toggleAgentDetail(false);
+  if (ev.key === "Escape") {
+    if ($("toolSchemaModal")?.classList.contains("open")) {
+      closeToolSchemaModal();
+      return;
+    }
+    if ($("agentDetailBox").classList.contains("open")) {
+      toggleAgentDetail(false);
+    }
   }
 });
 
@@ -96,7 +118,9 @@ if (savedProject) $("projectCode").value = savedProject;
 if (savedTenant) $("tenantId").value = savedTenant;
 if (savedSession) $("sessionId").value = savedSession;
 else newSession();
+loadSavedDisabledTools();
 updateAgentBanner();
+renderDemoToolsPanel();
 if (savedApiKey) loadAgents();
 
 if (window.location.pathname === "/logs" || window.location.hash === "#logs") {

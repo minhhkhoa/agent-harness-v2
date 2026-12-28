@@ -165,6 +165,7 @@ def build_agent_graph(
     approval_store: RedisApprovalStore | None = None,
     trace_id: str = "",
     max_steps: int = 2,
+    disabled_tools: frozenset[str] | None = None,
 ) -> Any:
     #//- lắp ráp và biên dịch stategraph langgraph cho đúng 1 request theo target_resolution
     agents_by_id = {agent.id: agent for agent in accessible_agents}
@@ -359,6 +360,7 @@ def build_agent_graph(
                 tool_runner=hitl_runner,
                 from_agent="supervisor",
                 task_context=state.get("pre_rag_context"),
+                disabled_tools=disabled_tools,
             )
         else:
             target_agent = agents_by_id[to_agent]
