@@ -1,3 +1,4 @@
+#//- hạ tầng docker compose cho agent-harness-v2 (mặc định chỉ chạy redis; bật profile rag khi chạy knowledge-server + mysql)
 services:
   redis:
     image: redis:7-alpine
@@ -13,6 +14,64 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      - agent_brain_net
+
+  #//- mysql shadow db phục vụ knowledge-server (bật bằng: docker compose --profile rag up -d)
+  mysql:
+    profiles:
+      - rag
+    image: mysql:8.0
+    container_name: agent-harness-v2-mysql
+    restart: unless-stopped
+    ports:
+      - "${MYSQL_PORT:-3303}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-agent_brain_db}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - agent_brain_net
+
+  #//- knowledge-server microservice kết nối redis, mysql và ragflow (bắt buộc tạo apps/knowledge-server/.env trước khi chạy)
+  knowledge-server:
+    profiles:
+      - rag
+    build:
+      context: ./apps/knowledge-server
+      dockerfile: Dockerfile
+    container_name: agent-harness-v2-knowledge-server
+    restart: unless-stopped
+    ports:
+      - "${KNOWLEDGE_PORT:-4008}:4008"
+    env_file:
+      - path: ./apps/knowledge-server/.env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      RAGFLOW_API_URL: ${RAGFLOW_API_URL:-http://agent-brain-ragflow-server:80}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    networks:
+      - agent_brain_net
 
 volumes:
   redis_data:
+  mysql_data:
+
+#//- dùng chung tên network agent_brain_net với infra/ragflow-docker/docker-compose-base.yml
+networks:
+  agent_brain_net:
+    name: agent_brain_net
+    driver: bridge
