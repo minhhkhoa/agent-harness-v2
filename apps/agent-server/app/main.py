@@ -25,6 +25,7 @@ from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
 from app.feedback import RedisFeedbackStore, RedisTraceSnapshotStore
+from app.knowledge import RagCache, RagflowKnowledgeClient
 from app.llm.gateway import TieredLLMGateway, load_llm_tiers_from_settings
 from app.memory.short_term import RedisShortTermMemory
 from app.memory.summarizer import BackgroundSummarizer
@@ -32,8 +33,10 @@ from app.observability.log_buffer import InMemoryLogBuffer, RingBufferLogHandler
 from app.observability.logging_config import setup_logging
 from app.observability.trace import InMemoryTraceStore
 from app.prompts.builder import PromptBuilder
+from app.routing.intent_router import IntentRouter
 from app.runtime.hitl import RedisApprovalStore
 from app.runtime.pipeline import ExecutionPipeline
+from app.tools.builtin import build_pre_rag_retriever
 from app.tools.builtin.executor import BuiltinToolExecutor, get_builtin_tool_contracts
 from app.tools.contract import ToolContract
 from app.tools.http_executor import HttpToolExecutor
@@ -70,9 +73,31 @@ def _build_lifespan(app_settings: Settings):
 
         redis_client: Redis | None = None
         summarizer: BackgroundSummarizer | None = None
+        knowledge_client: RagflowKnowledgeClient | None = None
+        intent_router = IntentRouter()
         if app_settings.redis_url and app_settings.redis_url.strip():
             redis_client = Redis.from_url(app_settings.redis_url.strip(), decode_responses=True)
             registry = RedisRegistry(redis_client)
+            rag_cache = RagCache(
+                redis_client=redis_client,
+                ttl_seconds=app_settings.rag_cache_ttl_seconds,
+            )
+            knowledge_client = RagflowKnowledgeClient(
+                ragflow_api_url=app_settings.ragflow_api_url,
+                ragflow_api_key=app_settings.ragflow_api_key,
+                knowledge_server_url=app_settings.knowledge_server_url,
+                knowledge_api_key=app_settings.knowledge_api_key,
+                registry=registry,
+                cache=rag_cache,
+                top_k=app_settings.rag_top_k,
+                similarity_threshold=app_settings.rag_similarity_threshold,
+                timeout_seconds=app_settings.rag_timeout_seconds,
+                http_client=http_pool.get_client() if http_pool.is_open else None,
+            )
+            pre_rag_retriever = build_pre_rag_retriever(
+                knowledge_client,
+                intent_router=intent_router,
+            )
             usage_store = RedisUsageStore(redis_client=redis_client)
             trace_snapshot_store = RedisTraceSnapshotStore(
                 redis_client=redis_client,
@@ -88,7 +113,14 @@ def _build_lifespan(app_settings: Settings):
                 ttl_seconds=app_settings.hitl_approval_ttl_seconds,
             )
             tool_registry = ToolRegistry()
-            tool_registry.register_executor("builtin", BuiltinToolExecutor(http_client=http_pool))
+            tool_registry.register_executor(
+                "builtin",
+                BuiltinToolExecutor(
+                    http_client=http_pool,
+                    knowledge_client=knowledge_client,
+                    intent_router=intent_router,
+                ),
+            )
             http_tool_executor = HttpToolExecutor(http_client=http_pool, settings=app_settings)
             tool_registry.register_executor("http", http_tool_executor)
             for builtin_contract in get_builtin_tool_contracts():
@@ -140,6 +172,7 @@ def _build_lifespan(app_settings: Settings):
             app.state.trace_snapshot_store = trace_snapshot_store
             app.state.feedback_store = feedback_store
             app.state.approval_store = approval_store
+            app.state.knowledge_client = knowledge_client
             app.state.tool_registry = tool_registry
             app.state.hitl_tool_runner = _registry_tool_runner
             app.state.pipeline = ExecutionPipeline(
@@ -152,6 +185,7 @@ def _build_lifespan(app_settings: Settings):
                 trace_snapshot_store=trace_snapshot_store,
                 tool_runner=_registry_tool_runner,
                 approval_store=approval_store,
+                knowledge_retriever=pre_rag_retriever,
             )
         else:
             app.state.redis = None
@@ -163,6 +197,7 @@ def _build_lifespan(app_settings: Settings):
             app.state.trace_snapshot_store = None
             app.state.feedback_store = None
             app.state.approval_store = None
+            app.state.knowledge_client = None
             app.state.hitl_tool_runner = None
             app.state.pipeline = None
 
@@ -172,6 +207,8 @@ def _build_lifespan(app_settings: Settings):
             root_logger.removeHandler(log_handler)
             if summarizer is not None:
                 await summarizer.aclose()
+            if knowledge_client is not None:
+                await knowledge_client.close()
             if llm_gateway is not None:
                 await llm_gateway.aclose()
             if redis_client is not None:

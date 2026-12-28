@@ -204,6 +204,7 @@ async def test_tool_registry_executes_builtin_tools_end_to_end() -> None:
         "search_web",
         "fetch_web_page",
         "analyze_image",
+        "search_rag",
     }
 
     ok_res = await registry.execute("calculate_math", {"expression": "10 * 5 + 2"}, ctx)

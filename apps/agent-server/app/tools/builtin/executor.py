@@ -6,9 +6,12 @@ import httpx
 
 from app.core.context import ExecutionContext
 from app.core.http_client import BaseToolHttpClient
+from app.knowledge.contract import KnowledgeClient
+from app.routing.intent_router import IntentRouter
 from app.tools.builtin.datetime_tool import calculate_relative_date, get_current_time
 from app.tools.builtin.image_tool import analyze_image
 from app.tools.builtin.math_tool import calculate_math
+from app.tools.builtin.rag_tool import search_rag
 from app.tools.builtin.ssrf_guard import SSRFBlockedError
 from app.tools.builtin.web_tool import fetch_web_page, search_web
 from app.tools.contract import ToolContract, ToolResult
@@ -107,13 +110,40 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
             source="builtin",
             execution_mode="local",
         ),
+        ToolContract(
+            name="search_rag",
+            description="Tìm kiếm tri thức nội bộ từ RAGFlow theo đúng phạm vi project/tenant (có chitchat guardrail và cache).",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Câu hỏi hoặc từ khóa tìm kiếm trong tài liệu tri thức nội bộ"},
+                    "dataset_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Danh sách dataset ID tùy chọn (tự động lọc theo quyền tenant)",
+                    },
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Số chunk tối đa"},
+                },
+                "required": ["query"],
+            },
+            access_level="read",
+            source="builtin",
+            execution_mode="local",
+        ),
     ]
 
 
 class BuiltinToolExecutor:
-    #//- bộ thực thi cho 6 tool built-in chuẩn của agent-server
-    def __init__(self, http_client: BaseToolHttpClient | None = None) -> None:
+    #//- bộ thực thi cho các tool built-in chuẩn của agent-server
+    def __init__(
+        self,
+        http_client: BaseToolHttpClient | None = None,
+        knowledge_client: KnowledgeClient | None = None,
+        intent_router: IntentRouter | None = None,
+    ) -> None:
         self._http_client = http_client
+        self._knowledge_client = knowledge_client
+        self._intent_router = intent_router
 
     def _get_async_client(self) -> httpx.AsyncClient | None:
         #//- tái sử dụng pool httpx nếu đã khởi động, tránh tạo connection thừa
@@ -165,6 +195,19 @@ class BuiltinToolExecutor:
                     prompt=str(args.get("prompt") or "Mô tả ngắn gọn nội dung chính của ảnh này."),
                     http_client=client,
                     timeout_seconds=contract.timeout_seconds,
+                )
+            elif contract.name == "search_rag":
+                raw_ds = args.get("dataset_ids")
+                ds_ids = [str(item) for item in raw_ds] if isinstance(raw_ds, list) else None
+                raw_top_k = args.get("top_k")
+                top_k = int(raw_top_k) if raw_top_k is not None else None
+                output = await search_rag(
+                    str(args.get("query") or ""),
+                    ctx,
+                    knowledge_client=self._knowledge_client,
+                    dataset_ids=ds_ids,
+                    top_k=top_k,
+                    intent_router=self._intent_router,
                 )
             else:
                 return ToolResult(
@@ -225,9 +268,15 @@ def register_builtin_tools(
     registry: ToolRegistry,
     *,
     http_client: BaseToolHttpClient | None = None,
+    knowledge_client: KnowledgeClient | None = None,
+    intent_router: IntentRouter | None = None,
 ) -> BuiltinToolExecutor:
-    #//- đăng ký executor builtin và toàn bộ 6 contract vào ToolRegistry
-    executor = BuiltinToolExecutor(http_client=http_client)
+    #//- đăng ký executor builtin và toàn bộ contract vào ToolRegistry
+    executor = BuiltinToolExecutor(
+        http_client=http_client,
+        knowledge_client=knowledge_client,
+        intent_router=intent_router,
+    )
     registry.register_executor("builtin", executor)
     for contract in get_builtin_tool_contracts():
         registry.register_tool(contract)
