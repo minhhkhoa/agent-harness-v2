@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import AppError
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -143,7 +144,7 @@ class RedisUsageStore:
     async def get_usage(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
         start_date: str | None = None,
         end_date: str | None = None,
         month: str | None = None,

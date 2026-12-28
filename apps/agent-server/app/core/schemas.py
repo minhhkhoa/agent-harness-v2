@@ -3,10 +3,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-AccessLevel = Literal["PUBLIC", "INTERNAL", "ADMIN"]
-ToolAccessLevel = Literal["read", "write", "destructive"]
-ToolSource = Literal["builtin", "http", "mcp"]
-ToolExecutionMode = Literal["local", "proxy", "direct"]
+from app.core.enums import (
+    DEFAULT_TENANT_ID,
+    AccessLevel,
+    ToolAccessLevel,
+    ToolExecutionMode,
+    ToolSource,
+)
 
 
 class AgentMetadata(BaseModel):
@@ -17,7 +20,7 @@ class AgentMetadata(BaseModel):
     tenant_id: str | None = None
     system_prompt: str = ""
     model: str | None = None
-    access_level: AccessLevel = "INTERNAL"
+    access_level: AccessLevel = AccessLevel.INTERNAL
     allowed_roles: list[str] = Field(default_factory=list)
     tool_ids: list[str] = Field(default_factory=list)
     rag_dataset_ids: list[str] = Field(default_factory=list)
@@ -32,10 +35,10 @@ class ToolMetadata(BaseModel):
     description: str = ""
     tenant_id: str | None = None
     input_schema: dict[str, Any] = Field(default_factory=dict)
-    access_level: ToolAccessLevel = "read"
+    access_level: ToolAccessLevel = ToolAccessLevel.READ
     allowed_roles: list[str] = Field(default_factory=list)
-    source: ToolSource = "http"
-    execution_mode: ToolExecutionMode = "proxy"
+    source: ToolSource = ToolSource.HTTP
+    execution_mode: ToolExecutionMode = ToolExecutionMode.PROXY
     endpoint: str | None = None
     method: str = "POST"
     timeout_seconds: float = 30.0
@@ -77,7 +80,7 @@ class GuardrailsPolicy(BaseModel):
 class SyncPayload(BaseModel):
     #//- payload đồng bộ metadata vào redis registry qua POST /api/agent/sync
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     agent: AgentMetadata | None = None
     tool: ToolMetadata | None = None
     agents: list[AgentMetadata] = Field(default_factory=list)

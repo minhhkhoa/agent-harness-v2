@@ -3,6 +3,7 @@ from collections.abc import Iterable
 
 from redis.asyncio import Redis
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.schemas import (
     AgentMetadata,
     EcosystemResponse,
@@ -27,9 +28,9 @@ def _normalize_project(project_code: str) -> str:
 def _normalize_tenant(tenant_id: str | None) -> str:
     #//- chuẩn hóa tenant rỗng về default
     if not tenant_id:
-        return "default"
+        return DEFAULT_TENANT_ID
     cleaned = tenant_id.strip()
-    return cleaned or "default"
+    return cleaned or DEFAULT_TENANT_ID
 
 
 class RedisRegistry:
@@ -63,9 +64,9 @@ class RedisRegistry:
     def _visible_tenants(self, tenant_id: str) -> list[str]:
         #//- default chỉ thấy default; tenant cụ thể thấy default trước rồi overlay bằng chính nó
         normalized = _normalize_tenant(tenant_id)
-        if normalized == "default":
-            return ["default"]
-        return ["default", normalized]
+        if normalized == DEFAULT_TENANT_ID:
+            return [DEFAULT_TENANT_ID]
+        return [DEFAULT_TENANT_ID, normalized]
 
     async def sync(self, payload: SyncPayload) -> SyncResult:
         #//- đồng bộ agent, tool, rag_datasets và policy vào đúng keyspace (project_code, tenant_id)
@@ -126,7 +127,7 @@ class RedisRegistry:
 
         return result
 
-    async def list_agents(self, project_code: str, tenant_id: str = "default") -> list[AgentMetadata]:
+    async def list_agents(self, project_code: str, tenant_id: str = DEFAULT_TENANT_ID) -> list[AgentMetadata]:
         #//- gom agent theo thứ tự phân cấp tenant, không gom sang tenant khác
         merged: dict[str, AgentMetadata] = {}
         for tid in self._visible_tenants(tenant_id):
@@ -139,7 +140,7 @@ class RedisRegistry:
         self,
         project_code: str,
         agent_id: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> AgentMetadata | None:
         #//- tìm agent ưu tiên bản riêng của tenant trước rồi mới tới default
         for tid in reversed(self._visible_tenants(tenant_id)):
@@ -148,7 +149,7 @@ class RedisRegistry:
                 return AgentMetadata.model_validate_json(raw_json)
         return None
 
-    async def list_tools(self, project_code: str, tenant_id: str = "default") -> list[ToolMetadata]:
+    async def list_tools(self, project_code: str, tenant_id: str = DEFAULT_TENANT_ID) -> list[ToolMetadata]:
         #//- gom tool theo thứ tự phân cấp tenant, không gom sang tenant khác
         merged: dict[str, ToolMetadata] = {}
         for tid in self._visible_tenants(tenant_id):
@@ -161,7 +162,7 @@ class RedisRegistry:
         self,
         project_code: str,
         tool_id: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> ToolMetadata | None:
         #//- tìm tool ưu tiên bản riêng của tenant trước rồi mới tới default
         for tid in reversed(self._visible_tenants(tenant_id)):
@@ -173,7 +174,7 @@ class RedisRegistry:
     async def list_rag_datasets(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> list[RagDatasetMetadata]:
         #//- gom rag dataset theo thứ tự phân cấp tenant
         merged: dict[str, RagDatasetMetadata] = {}
@@ -220,7 +221,7 @@ class RedisRegistry:
     async def get_ecosystem(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> EcosystemResponse:
         #//- trả về toàn cảnh tài nguyên nhìn thấy được của 1 cặp (project_code, tenant_id)
         project = _normalize_project(project_code)

@@ -21,6 +21,7 @@ from app.api.playground import router as playground_router
 from app.api.registry import router as registry_router
 from app.api.usage import router as usage_router
 from app.core.config import Settings, get_settings
+from app.core.enums import ToolSource
 from app.core.errors import AppError
 from app.core.http_client import BaseToolHttpClient
 from app.core.registry import RedisRegistry
@@ -114,7 +115,7 @@ def _build_lifespan(app_settings: Settings):
             )
             tool_registry = ToolRegistry()
             tool_registry.register_executor(
-                "builtin",
+                ToolSource.BUILTIN,
                 BuiltinToolExecutor(
                     http_client=http_pool,
                     knowledge_client=knowledge_client,
@@ -122,7 +123,7 @@ def _build_lifespan(app_settings: Settings):
                 ),
             )
             http_tool_executor = HttpToolExecutor(http_client=http_pool, settings=app_settings)
-            tool_registry.register_executor("http", http_tool_executor)
+            tool_registry.register_executor(ToolSource.HTTP, http_tool_executor)
             for builtin_contract in get_builtin_tool_contracts():
                 tool_registry.register_tool(builtin_contract)
 
@@ -142,7 +143,7 @@ def _build_lifespan(app_settings: Settings):
                 )
                 if matched is not None:
                     contract = ToolContract.from_metadata(matched, project_code=ctx.project_code)
-                    if contract.source == "http":
+                    if contract.source == ToolSource.HTTP:
                         return await http_tool_executor.execute(contract, args, ctx)
                 return await tool_registry.execute(tool_name, args, ctx)
             memory = RedisShortTermMemory(

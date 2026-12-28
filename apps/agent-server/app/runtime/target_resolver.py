@@ -3,6 +3,7 @@ from collections.abc import Sequence
 
 from app.core.errors import NotFoundError
 from app.core.schemas import AgentMetadata
+from app.core.enums import IntentType
 from app.routing.schemas import RoutingDecision
 from app.runtime.graph_schemas import (
     BUILTIN_VIRTUAL_WORKERS,
@@ -10,9 +11,9 @@ from app.runtime.graph_schemas import (
 )
 
 #//- chỉ bỏ qua pre-rag với các intent thuần hội thoại hoặc tính toán không cần tài liệu doanh nghiệp
-_SKIP_PRE_RAG_INTENTS = frozenset({"CHITCHAT", "MATH", "DATE"})
+_SKIP_PRE_RAG_INTENTS = frozenset({IntentType.CHITCHAT, IntentType.MATH, IntentType.DATE})
 #//- các intent đơn giản có thể dừng ngay ở 1 node xử lý mà không cần vòng điều phối multi-agent
-_DIRECT_INTENTS = frozenset({"CHITCHAT", "MATH", "DATE", "KNOWLEDGE"})
+_DIRECT_INTENTS = frozenset({IntentType.CHITCHAT, IntentType.MATH, IntentType.DATE, IntentType.KNOWLEDGE})
 
 
 def _pick_primary_agent(
@@ -91,7 +92,7 @@ def resolve_target(
                 reason=f"intent '{intent}' handled directly without multi-agent handoff",
             )
 
-        if intent == "IMAGE_ANALYSIS":
+        if intent == IntentType.IMAGE_ANALYSIS:
             image_workers = [w for w in workers if w == "image_analyst"]
             if not image_workers and "image_analyst" in BUILTIN_VIRTUAL_WORKERS:
                 image_workers = ["image_analyst"]
@@ -104,7 +105,7 @@ def resolve_target(
                 reason="intent 'IMAGE_ANALYSIS' routed to virtual_team with image_analyst",
             )
 
-        if intent == "COMPLEX":
+        if intent == IntentType.COMPLEX:
             return TargetResolution(
                 mode="virtual_team",
                 primary_agent_id=primary.id,
@@ -114,7 +115,7 @@ def resolve_target(
                 reason="intent 'COMPLEX' requires supervisor coordination across virtual_team",
             )
 
-        if intent == "ACTION":
+        if intent == IntentType.ACTION:
             if len(active_agents) == 1:
                 return TargetResolution(
                     mode="direct_agent",

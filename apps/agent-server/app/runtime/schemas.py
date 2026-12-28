@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.observability.trace import TraceStep
 
 MessageRole = Literal["system", "user", "assistant", "tool"]
@@ -29,7 +30,7 @@ class UsageSummaryDTO(BaseModel):
 class ChatRequest(BaseModel):
     #//- payload đầu vào dùng chung cho POST /api/agent/chat và POST /api/agent/stream
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     agent_id: str | None = None
     session_id: str = Field(default_factory=lambda: uuid4().hex)
     user_id: str | None = None

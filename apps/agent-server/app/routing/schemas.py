@@ -1,27 +1,7 @@
 #//- định nghĩa các pydantic contract chuẩn cho intent router 3 tầng và dynamic tool filter (slice 5)
-from typing import Literal
-
 from pydantic import BaseModel, Field
 
-from app.core.schemas import AccessLevel
-
-IntentType = Literal[
-    "CHITCHAT",
-    "MATH",
-    "DATE",
-    "KNOWLEDGE",
-    "ACTION",
-    "IMAGE_ANALYSIS",
-    "COMPLEX",
-]
-
-RoutingLayer = Literal[
-    "regex",
-    "dialogue_state",
-    "vocab",
-    "bm25",
-    "fallback",
-]
+from app.core.enums import AccessLevel, IntentType, RoutingLayer
 
 
 class LocaleRules(BaseModel):
@@ -60,8 +40,8 @@ class RoutingDecision(BaseModel):
     #//- kết quả phân loại intent đầu ra của router 3 tầng (không tốn llm)
     intent: IntentType
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    routing_role: AccessLevel = "PUBLIC"
-    matched_layer: RoutingLayer = "fallback"
+    routing_role: AccessLevel = AccessLevel.PUBLIC
+    matched_layer: RoutingLayer = RoutingLayer.FALLBACK
     active_clauses: list[str] = Field(default_factory=list)
     detected_entities: list[str] = Field(default_factory=list)
     tool_scores: list[ToolScore] = Field(default_factory=list)

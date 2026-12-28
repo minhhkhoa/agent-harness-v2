@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 
 from app.core.context import ExecutionContext
+from app.core.enums import BuiltinToolName, ToolAccessLevel, ToolExecutionMode, ToolSource
 from app.core.http_client import BaseToolHttpClient
 from app.knowledge.contract import KnowledgeClient
 from app.routing.intent_router import IntentRouter
@@ -22,7 +23,7 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
     #//- khai báo danh sách 6 tool built-in chuẩn với access_level=read và source=builtin
     return [
         ToolContract(
-            name="calculate_math",
+            name=BuiltinToolName.CALCULATE_MATH,
             description="Tính toán biểu thức toán học an toàn bằng AST parser (không dùng eval).",
             input_schema={
                 "type": "object",
@@ -31,12 +32,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                 },
                 "required": ["expression"],
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="get_current_time",
+            name=BuiltinToolName.GET_CURRENT_TIME,
             description="Lấy ngày giờ hiện tại theo múi giờ động của người dùng hoặc hệ thống.",
             input_schema={
                 "type": "object",
@@ -44,12 +45,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                     "timezone": {"type": "string", "description": "Tên múi giờ IANA tùy chọn"},
                 },
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="calculate_relative_date",
+            name=BuiltinToolName.CALCULATE_RELATIVE_DATE,
             description="Tính ngày giờ tương đối (cộng/trừ ngày, tuần, giờ) theo múi giờ động.",
             input_schema={
                 "type": "object",
@@ -61,12 +62,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                     "timezone": {"type": "string", "description": "Tên múi giờ IANA tùy chọn"},
                 },
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="search_web",
+            name=BuiltinToolName.SEARCH_WEB,
             description="Tìm kiếm thông tin thời gian thực trên web (ưu tiên Tavily, fallback DuckDuckGo).",
             input_schema={
                 "type": "object",
@@ -76,12 +77,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                 },
                 "required": ["query"],
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="fetch_web_page",
+            name=BuiltinToolName.FETCH_WEB_PAGE,
             description="Tải và trích xuất văn bản sạch từ URL công khai (có chống SSRF).",
             input_schema={
                 "type": "object",
@@ -91,12 +92,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                 },
                 "required": ["url"],
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="analyze_image",
+            name=BuiltinToolName.ANALYZE_IMAGE,
             description="Tiền xử lý ảnh an toàn (chống SSRF, xác thực định dạng MIME, nén sang data URI và tạo placeholder lịch sử).",
             input_schema={
                 "type": "object",
@@ -106,12 +107,12 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                 },
                 "required": ["image_url"],
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
         ToolContract(
-            name="search_rag",
+            name=BuiltinToolName.SEARCH_RAG,
             description="Tìm kiếm tri thức nội bộ từ RAGFlow theo đúng phạm vi project/tenant (có chitchat guardrail và cache).",
             input_schema={
                 "type": "object",
@@ -126,9 +127,9 @@ def get_builtin_tool_contracts() -> list[ToolContract]:
                 },
                 "required": ["query"],
             },
-            access_level="read",
-            source="builtin",
-            execution_mode="local",
+            access_level=ToolAccessLevel.READ,
+            source=ToolSource.BUILTIN,
+            execution_mode=ToolExecutionMode.LOCAL,
         ),
     ]
 
@@ -162,11 +163,11 @@ class BuiltinToolExecutor:
         started = time.perf_counter()
         client = self._get_async_client()
         try:
-            if contract.name == "calculate_math":
+            if contract.name == BuiltinToolName.CALCULATE_MATH:
                 output = calculate_math(str(args.get("expression") or ""))
-            elif contract.name == "get_current_time":
+            elif contract.name == BuiltinToolName.GET_CURRENT_TIME:
                 output = get_current_time(ctx, timezone_name=args.get("timezone"))
-            elif contract.name == "calculate_relative_date":
+            elif contract.name == BuiltinToolName.CALCULATE_RELATIVE_DATE:
                 output = calculate_relative_date(
                     ctx,
                     days_offset=int(args.get("days_offset") or 0),
@@ -175,28 +176,28 @@ class BuiltinToolExecutor:
                     base_date=args.get("base_date"),
                     timezone_name=args.get("timezone"),
                 )
-            elif contract.name == "search_web":
+            elif contract.name == BuiltinToolName.SEARCH_WEB:
                 output = await search_web(
                     str(args.get("query") or ""),
                     max_results=int(args.get("max_results") or 5),
                     http_client=client,
                     timeout_seconds=contract.timeout_seconds,
                 )
-            elif contract.name == "fetch_web_page":
+            elif contract.name == BuiltinToolName.FETCH_WEB_PAGE:
                 output = await fetch_web_page(
                     str(args.get("url") or ""),
                     http_client=client,
                     max_chars=int(args.get("max_chars") or 12000),
                     timeout_seconds=contract.timeout_seconds,
                 )
-            elif contract.name == "analyze_image":
+            elif contract.name == BuiltinToolName.ANALYZE_IMAGE:
                 output = await analyze_image(
                     str(args.get("image_url") or args.get("url") or ""),
                     prompt=str(args.get("prompt") or "Mô tả ngắn gọn nội dung chính của ảnh này."),
                     http_client=client,
                     timeout_seconds=contract.timeout_seconds,
                 )
-            elif contract.name == "search_rag":
+            elif contract.name == BuiltinToolName.SEARCH_RAG:
                 raw_ds = args.get("dataset_ids")
                 ds_ids = [str(item) for item in raw_ds] if isinstance(raw_ds, list) else None
                 raw_top_k = args.get("top_k")
@@ -277,7 +278,7 @@ def register_builtin_tools(
         knowledge_client=knowledge_client,
         intent_router=intent_router,
     )
-    registry.register_executor("builtin", executor)
+    registry.register_executor(ToolSource.BUILTIN, executor)
     for contract in get_builtin_tool_contracts():
         registry.register_tool(contract)
     return executor

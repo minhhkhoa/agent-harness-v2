@@ -1,16 +1,17 @@
 #//- kết hợp rbac tầng tool (5.1) và intent router 3 tầng (5.2) để lọc tool động an toàn
 from app.authz.rbac import filter_allowed_tools_with_reasons
 from app.core.context import ExecutionContext
+from app.core.enums import BuiltinToolName, IntentType, RoutingLayer, ToolAccessLevel
 from app.core.schemas import RolePolicy
 from app.routing.intent_router import IntentRouter
 from app.routing.schemas import DialogueContext, LocaleRules, RoutingDecision, ToolFilterResult
 from app.tools.contract import ToolContract
 
 #//- nhóm tên built-in tools tương ứng từng intent thuần kỹ thuật (generic, không phụ thuộc tên miền)
-_MATH_BUILTINS = frozenset({"calculate_math"})
-_DATE_BUILTINS = frozenset({"get_current_time", "calculate_relative_date"})
-_IMAGE_BUILTINS = frozenset({"analyze_image"})
-_KNOWLEDGE_BUILTINS = frozenset({"search_rag", "search_web", "fetch_web_page"})
+_MATH_BUILTINS = frozenset({BuiltinToolName.CALCULATE_MATH})
+_DATE_BUILTINS = frozenset({BuiltinToolName.GET_CURRENT_TIME, BuiltinToolName.CALCULATE_RELATIVE_DATE})
+_IMAGE_BUILTINS = frozenset({BuiltinToolName.ANALYZE_IMAGE})
+_KNOWLEDGE_BUILTINS = frozenset({BuiltinToolName.SEARCH_RAG, BuiltinToolName.SEARCH_WEB, BuiltinToolName.FETCH_WEB_PAGE})
 
 
 def _ordered_unique(names: list[str]) -> list[str]:
@@ -90,38 +91,38 @@ class DynamicToolFilter:
         bm25_names = [item.tool_name for item in decision.tool_scores if item.tool_name in allowed_by_name]
 
         #//- van an toàn khi câu hỏi mơ hồ hoặc router không chắc chắn
-        if decision.matched_layer == "fallback" and decision.confidence < self._fallback_confidence_threshold:
+        if decision.matched_layer == RoutingLayer.FALLBACK and decision.confidence < self._fallback_confidence_threshold:
             return allowed_names[: self._max_fallback_tools], "low_confidence_fallback_keep_allowed"
 
-        if decision.intent == "CHITCHAT":
+        if decision.intent == IntentType.CHITCHAT:
             return [], "chitchat_zero_tools"
 
-        if decision.intent == "MATH":
+        if decision.intent == IntentType.MATH:
             picked = [n for n in allowed_names if n in _MATH_BUILTINS]
             #//- giữ thêm tool khớp bm25 (vd: tool báo giá/khuyến mãi của dự án) nếu có
             picked.extend(bm25_names[: self._max_action_tools])
             return _ordered_unique(picked), "math_builtins_plus_bm25"
 
-        if decision.intent == "DATE":
+        if decision.intent == IntentType.DATE:
             picked = [n for n in allowed_names if n in _DATE_BUILTINS]
             #//- giữ thêm tool read khớp bm25 (vd: giờ mở cửa / thông tin cơ sở)
-            read_matches = [n for n in bm25_names if allowed_by_name[n].access_level == "read"]
+            read_matches = [n for n in bm25_names if allowed_by_name[n].access_level == ToolAccessLevel.READ]
             picked.extend(read_matches[: self._max_action_tools])
             return _ordered_unique(picked), "date_builtins_plus_read_bm25"
 
-        if decision.intent == "IMAGE_ANALYSIS":
+        if decision.intent == IntentType.IMAGE_ANALYSIS:
             picked = [n for n in allowed_names if n in _IMAGE_BUILTINS]
             picked.extend(bm25_names[: self._max_action_tools])
             return _ordered_unique(picked), "image_builtins_plus_bm25"
 
-        if decision.intent == "KNOWLEDGE":
+        if decision.intent == IntentType.KNOWLEDGE:
             picked = [n for n in allowed_names if n in _KNOWLEDGE_BUILTINS]
             #//- chỉ lấy tool read khi hỏi thông tin/chính sách để tránh gọi nhầm tool ghi/xóa
-            read_matches = [n for n in bm25_names if allowed_by_name[n].access_level == "read"]
+            read_matches = [n for n in bm25_names if allowed_by_name[n].access_level == ToolAccessLevel.READ]
             picked.extend(read_matches[: self._max_action_tools])
             return _ordered_unique(picked), "knowledge_builtins_plus_read_bm25"
 
-        if decision.intent == "ACTION":
+        if decision.intent == IntentType.ACTION:
             if bm25_names:
                 return _ordered_unique(bm25_names[: self._max_action_tools]), "action_top_k_bm25"
             #//- trường hợp khớp vocab nhưng không có điểm bm25 -> giữ tập allowed an toàn trong ngưỡng

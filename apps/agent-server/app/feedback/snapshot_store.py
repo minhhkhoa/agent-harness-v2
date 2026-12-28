@@ -3,6 +3,7 @@ import re
 
 from redis.asyncio import Redis
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import AppError
 from app.feedback.schemas import TraceSnapshot
 
@@ -29,7 +30,7 @@ def _normalize_segment(value: str, field_name: str, allow_empty_default: str | N
 
 def _snapshot_key(prefix: str, project_code: str, tenant_id: str, trace_id: str) -> str:
     project = _normalize_segment(project_code, "project_code")
-    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
     trace = _normalize_segment(trace_id, "trace_id")
     return f"{prefix}:{project}:{tenant}:trace_snapshot:{trace}"
 

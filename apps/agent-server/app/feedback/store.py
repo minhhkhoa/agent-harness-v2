@@ -3,6 +3,7 @@ import uuid
 
 from redis.asyncio import Redis
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.feedback.schemas import (
     CSATSummary,
     FeedbackCreateRequest,
@@ -52,19 +53,19 @@ class RedisFeedbackStore:
 
     def _index_key(self, project_code: str, tenant_id: str) -> str:
         project = _normalize_segment(project_code, "project_code")
-        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
         return f"{self._prefix}:{project}:{tenant}:feedback:index"
 
     def _item_key(self, project_code: str, tenant_id: str, feedback_id: str) -> str:
         project = _normalize_segment(project_code, "project_code")
-        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
         fid = _normalize_segment(feedback_id, "feedback_id")
         return f"{self._prefix}:{project}:{tenant}:feedback:item:{fid}"
 
     async def create_feedback(self, req: FeedbackCreateRequest) -> FeedbackRecord:
         #//- tạo bản ghi feedback mới và tự enrich thông tin từ TraceSnapshot cùng tenant nếu tồn tại
         project = _normalize_segment(req.project_code, "project_code")
-        tenant = _normalize_segment(req.tenant_id, "tenant_id", allow_empty_default="default")
+        tenant = _normalize_segment(req.tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
         trace_id = _normalize_segment(req.trace_id, "trace_id")
 
         snapshot = None
@@ -165,7 +166,7 @@ class RedisFeedbackStore:
     async def list_feedback(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
         rating: FeedbackRating | None = None,
         has_correction: bool | None = None,
         limit: int = 50,
@@ -173,7 +174,7 @@ class RedisFeedbackStore:
     ) -> FeedbackListResponse:
         #//- liệt kê feedback có phân trang và trả kèm csat tổng hợp trên tập khớp bộ lọc
         project = _normalize_segment(project_code, "project_code")
-        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
         safe_limit = max(1, min(int(limit), 500))
         safe_offset = max(0, int(offset))
 
@@ -199,14 +200,14 @@ class RedisFeedbackStore:
     async def export_golden_dataset(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
         rating: FeedbackRating | None = None,
         only_with_correction: bool = False,
         limit: int = 1000,
     ) -> list[GoldenCaseDTO]:
         #//- chuyển feedback sang danh sách test case chuẩn evals/ (ưu tiên corrected_answer)
         project = _normalize_segment(project_code, "project_code")
-        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+        tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
         safe_limit = max(1, min(int(limit), 5000))
 
         matched = await self._load_filtered(

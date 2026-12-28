@@ -5,6 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import ConfigError
 from app.core.security import verify_client_api_key
 from app.feedback.schemas import (
@@ -42,7 +43,7 @@ async def create_feedback(
 @router.get("/feedback", response_model=FeedbackListResponse)
 async def list_feedback(
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     rating: FeedbackRating | None = Query(default=None),
     has_correction: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
@@ -63,7 +64,7 @@ async def list_feedback(
 @router.get("/feedback/export")
 async def export_feedback_dataset(
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     export_format: Literal["json", "jsonl"] = Query(default="jsonl", alias="format"),
     rating: FeedbackRating | None = Query(default=None),
     only_with_correction: bool = Query(default=False),
@@ -79,7 +80,7 @@ async def export_feedback_dataset(
         limit=limit,
     )
     safe_project = project_code.strip() or "project"
-    safe_tenant = tenant_id.strip() or "default"
+    safe_tenant = tenant_id.strip() or DEFAULT_TENANT_ID
 
     if export_format == "json":
         payload = [case.model_dump(mode="json") for case in cases]

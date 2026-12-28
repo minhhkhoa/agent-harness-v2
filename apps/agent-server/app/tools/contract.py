@@ -4,12 +4,8 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, Field
 
 from app.core.context import ExecutionContext
-from app.core.schemas import (
-    ToolAccessLevel,
-    ToolExecutionMode,
-    ToolMetadata,
-    ToolSource,
-)
+from app.core.enums import DEFAULT_TENANT_ID, ToolAccessLevel, ToolExecutionMode, ToolSource
+from app.core.schemas import ToolMetadata
 
 ToolErrorKind = Literal[
     "none",
@@ -34,13 +30,13 @@ class ToolContract(BaseModel):
         default_factory=lambda: {"type": "object", "properties": {}},
         description="json schema đầu vào của tool",
     )
-    access_level: ToolAccessLevel = "read"
+    access_level: ToolAccessLevel = ToolAccessLevel.READ
     allowed_roles: list[str] = Field(
         default_factory=list,
         description="danh sách role được phép dùng riêng tool này (nếu có sẽ ưu tiên hơn access_level)",
     )
-    source: ToolSource = "builtin"
-    execution_mode: ToolExecutionMode = "local"
+    source: ToolSource = ToolSource.BUILTIN
+    execution_mode: ToolExecutionMode = ToolExecutionMode.LOCAL
     timeout_seconds: float = Field(default=30.0, gt=0)
     requires_hitl: bool = False
     #//- thông tin định danh & phạm vi cô lập (phục vụ registry, circuit breaker, mcp)
@@ -62,9 +58,9 @@ class ToolContract(BaseModel):
     def normalized_tenant_id(self) -> str:
         #//- chuẩn hóa tenant rỗng về default để thống nhất quy tắc cô lập
         if self.tenant_id is None:
-            return "default"
+            return DEFAULT_TENANT_ID
         cleaned = self.tenant_id.strip()
-        return cleaned or "default"
+        return cleaned or DEFAULT_TENANT_ID
 
     @classmethod
     def from_metadata(cls, meta: ToolMetadata, project_code: str | None = None) -> "ToolContract":
@@ -79,9 +75,9 @@ class ToolContract(BaseModel):
             source=meta.source,
             execution_mode=meta.execution_mode,
             timeout_seconds=meta.timeout_seconds,
-            requires_hitl=meta.requires_hitl or meta.access_level == "destructive",
+            requires_hitl=meta.requires_hitl or meta.access_level == ToolAccessLevel.DESTRUCTIVE,
             project_code=project_code,
-            tenant_id=meta.tenant_id or "default",
+            tenant_id=meta.tenant_id or DEFAULT_TENANT_ID,
             endpoint=meta.endpoint,
             method=meta.method,
             is_active=meta.is_active,

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.core.context import ExecutionContext
+from app.core.enums import RagSkipReason
 from app.core.registry import RedisRegistry
 from app.core.schemas import RagDatasetMetadata
 from app.knowledge.cache import RagCache
@@ -278,14 +279,14 @@ class RagflowKnowledgeClient:
         effective_top_k = max(1, int(top_k or self._default_top_k))
 
         if not cleaned_query:
-            return KnowledgeSearchResult(query=query, skipped_reason="empty_query")
+            return KnowledgeSearchResult(query=query, skipped_reason=RagSkipReason.EMPTY_QUERY)
 
         if not self._ragflow_url:
-            return KnowledgeSearchResult(query=cleaned_query, skipped_reason="not_configured")
+            return KnowledgeSearchResult(query=cleaned_query, skipped_reason=RagSkipReason.NOT_CONFIGURED)
 
         datasets = await self._resolve_datasets(ctx, dataset_ids)
         if not datasets:
-            return KnowledgeSearchResult(query=cleaned_query, skipped_reason="no_datasets")
+            return KnowledgeSearchResult(query=cleaned_query, skipped_reason=RagSkipReason.NO_DATASETS)
 
         resolved_ids = [ds.id for ds in datasets]
         if use_cache and self._cache is not None:

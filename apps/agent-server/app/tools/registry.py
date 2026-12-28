@@ -2,6 +2,7 @@
 from typing import Any
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.schemas import ToolSource
 from app.tools.contract import ToolContract, ToolExecutor, ToolResult
 
@@ -32,15 +33,15 @@ class ToolRegistry:
     ) -> bool:
         #//- gỡ bỏ tool khỏi registry theo đúng khóa cô lập
         project_key = (project_code or "*").strip() or "*"
-        tenant_key = (tenant_id or "default").strip() or "default"
+        tenant_key = (tenant_id or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
         return self._tools.pop((project_key, tenant_key, name), None) is not None
 
     def get_tool(self, name: str, ctx: ExecutionContext) -> ToolContract | None:
         #//- ưu tiên tool riêng của tenant, sau đó mới rơi về default cùng project và cuối cùng là builtin chung
         candidates = (
             (ctx.project_code, ctx.tenant_id, name),
-            (ctx.project_code, "default", name),
-            ("*", "default", name),
+            (ctx.project_code, DEFAULT_TENANT_ID, name),
+            ("*", DEFAULT_TENANT_ID, name),
         )
         for key in candidates:
             contract = self._tools.get(key)
@@ -52,8 +53,8 @@ class ToolRegistry:
         #//- liệt kê tool hợp lệ cho (project_code, tenant_id) mà không rò rỉ chéo tenant hoặc project
         resolved: dict[str, ToolContract] = {}
         #//- nạp từ ưu tiên thấp đến cao để tool của tenant hiện tại ghi đè default cùng tên
-        ordered_scopes = [("*", "default"), (ctx.project_code, "default")]
-        if ctx.tenant_id != "default":
+        ordered_scopes = [("*", DEFAULT_TENANT_ID), (ctx.project_code, DEFAULT_TENANT_ID)]
+        if ctx.tenant_id != DEFAULT_TENANT_ID:
             ordered_scopes.append((ctx.project_code, ctx.tenant_id))
 
         for scope_project, scope_tenant in ordered_scopes:

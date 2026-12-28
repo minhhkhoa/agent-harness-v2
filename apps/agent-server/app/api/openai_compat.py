@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.api.chat import get_pipeline
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import AppError
 from app.core.security import verify_client_api_key
 from app.runtime.openai_dedup import SessionHistoryChecker, _select_new_messages, _session_has_history
@@ -35,7 +36,7 @@ def _get_history_checker(request: Request) -> SessionHistoryChecker | None:
 @router.get("/models", response_model=OpenAIModelListResponse)
 async def list_models(
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     role_code: str | None = Query(default=None),
     is_staff: bool = Query(default=False),
     pipeline: ExecutionPipeline = Depends(get_pipeline),
@@ -70,7 +71,7 @@ async def openai_chat_completions(
     if not project_code:
         raise AppError("missing required project_code (body or x-project-code header)", status_code=400, code="bad_request")
 
-    tenant_id = (payload.tenant_id or x_tenant_id or "default").strip() or "default"
+    tenant_id = (payload.tenant_id or x_tenant_id or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
     session_id = (payload.session_id or x_session_id or uuid4().hex).strip()
     role_code = (payload.role_code or x_role_code or None)
 

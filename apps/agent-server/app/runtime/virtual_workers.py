@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.core.enums import BuiltinToolName
 from app.core.context import ExecutionContext
 from app.llm.contract import LLMGateway
 from app.runtime.graph_schemas import StructuredHandoff
@@ -37,7 +38,7 @@ BUILTIN_WORKER_SPECS: dict[str, VirtualWorkerSpec] = {
             "Chỉ xử lý đúng nhiệm vụ được giao, dùng search_web hoặc fetch_web_page khi cần "
             "và trả về tóm tắt ngắn gọn, chính xác kèm nguồn dữ liệu."
         ),
-        tool_names=("search_web", "fetch_web_page"),
+        tool_names=(BuiltinToolName.SEARCH_WEB, BuiltinToolName.FETCH_WEB_PAGE),
     ),
     "analyst": VirtualWorkerSpec(
         name="analyst",
@@ -47,7 +48,11 @@ BUILTIN_WORKER_SPECS: dict[str, VirtualWorkerSpec] = {
             "Dùng calculate_math, get_current_time hoặc calculate_relative_date khi cần "
             "và trả về kết quả rõ ràng, súc tích."
         ),
-        tool_names=("calculate_math", "get_current_time", "calculate_relative_date"),
+        tool_names=(
+            BuiltinToolName.CALCULATE_MATH,
+            BuiltinToolName.GET_CURRENT_TIME,
+            BuiltinToolName.CALCULATE_RELATIVE_DATE,
+        ),
     ),
     "image_analyst": VirtualWorkerSpec(
         name="image_analyst",
@@ -56,7 +61,7 @@ BUILTIN_WORKER_SPECS: dict[str, VirtualWorkerSpec] = {
             "Bạn là chuyên viên phân tích hình ảnh (image_analyst). "
             "Dùng analyze_image để tiền xử lý ảnh an toàn và mô tả ngắn gọn các thông tin quan trọng."
         ),
-        tool_names=("analyze_image",),
+        tool_names=(BuiltinToolName.ANALYZE_IMAGE,),
     ),
 }
 

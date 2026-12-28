@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from app.core.context import ExecutionContext
+from app.core.enums import AccessLevel, ToolAccessLevel
 from app.core.schemas import AgentMetadata, RolePolicy
 from app.tools.contract import ToolContract
 
@@ -43,18 +44,18 @@ def authorize_agent(
 
     #//- tầng 1: access_level đối chiếu admin_roles / internal_roles (fallback is_staff)
     level = agent.access_level
-    if level == "PUBLIC":
+    if level == AccessLevel.PUBLIC:
         return True
 
     admin_roles = _normalize_roles(role_policy.admin_roles if role_policy else None)
     internal_roles = _normalize_roles(role_policy.internal_roles if role_policy else None)
 
-    if level == "ADMIN":
+    if level == AccessLevel.ADMIN:
         if role_code and role_code in admin_roles:
             return True
         return False
 
-    if level == "INTERNAL":
+    if level == AccessLevel.INTERNAL:
         if role_code and (role_code in internal_roles or role_code in admin_roles):
             return True
         #//- fallback is_staff chỉ áp dụng khi không có role_code hoặc role_policy không khai báo danh sách rõ
@@ -104,13 +105,13 @@ def authorize_tool_decision(
                 return ToolAuthzDecision(allowed=False, reason="role_tool_access_denied")
 
     #//- tầng fallback theo access_level (không tự nới quyền khi đi qua tầng 3 agent)
-    if level == "read":
+    if level == ToolAccessLevel.READ:
         return ToolAuthzDecision(allowed=True, reason="read_level_allowed")
 
     admin_roles = _normalize_roles(role_policy.admin_roles if role_policy else None)
     internal_roles = _normalize_roles(role_policy.internal_roles if role_policy else None)
 
-    if level == "write":
+    if level == ToolAccessLevel.WRITE:
         if role_code and (role_code in internal_roles or role_code in admin_roles):
             return ToolAuthzDecision(allowed=True, reason="write_role_allowed")
         #//- chỉ fallback is_staff khi dự án chưa cấu hình internal_roles (tránh bypass khi rơi role_code)
@@ -118,7 +119,7 @@ def authorize_tool_decision(
             return ToolAuthzDecision(allowed=True, reason="write_staff_fallback_allowed")
         return ToolAuthzDecision(allowed=False, reason="write_requires_internal_or_admin")
 
-    if level == "destructive":
+    if level == ToolAccessLevel.DESTRUCTIVE:
         #//- tuyệt đối không fallback is_staff cho tool destructive để tránh nhân viên thường chạy lệnh xóa
         if role_code and role_code in admin_roles:
             return ToolAuthzDecision(allowed=True, reason="destructive_admin_allowed")

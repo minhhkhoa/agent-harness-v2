@@ -50,3 +50,4 @@
 - Trên đầu mỗi file code phải có comment `#//-` giải thích ngắn gọn chức năng chính của file đó.
 - Giao tiếp, giải thích và commit message bằng tiếng Việt có dấu, ngắn gọn, trung thực.
 - Type safety đầy đủ (type hint Python rõ ràng, Pydantic v2 cho input/output DTO).
+- **Cấm hardcode magic string cho tập giá trị đóng:** mọi định danh/trạng thái dùng lại nhiều nơi (intent, routing layer, access level, tool access/source/execution mode, tên built-in tool, skip reason, `DEFAULT_TENANT_ID`...) phải khai báo tập trung bằng `StrEnum` hoặc hằng số trong `apps/agent-server/app/core/enums.py` rồi import dùng chung, cấm gõ chuỗi trần rải rác nhiều file.

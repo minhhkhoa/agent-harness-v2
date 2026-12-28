@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.analytics.usage_store import RedisUsageStore, UsageReportResponse
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import ConfigError
 from app.core.security import verify_client_api_key
 
@@ -23,7 +24,7 @@ def get_usage_store(request: Request) -> RedisUsageStore:
 @router.get("/usage", response_model=UsageReportResponse)
 async def get_usage(
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     start_date: str | None = Query(default=None, description="định dạng YYYY-MM-DD"),
     end_date: str | None = Query(default=None, description="định dạng YYYY-MM-DD"),
     month: str | None = Query(default=None, description="định dạng YYYY-MM"),

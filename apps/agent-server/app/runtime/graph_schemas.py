@@ -6,6 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.routing.schemas import RoutingDecision
 
 ExecutionTargetMode = Literal["direct_agent", "virtual_team"]
@@ -44,7 +45,7 @@ class PendingApproval(BaseModel):
     #//- bản ghi tạm dừng chờ người dùng duyệt tay (hitl) trước khi thực thi tool nhạy cảm hoặc destructive
     approval_id: str = Field(default_factory=lambda: uuid4().hex)
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     session_id: str = Field(..., min_length=1)
     trace_id: str = Field(..., min_length=1)
     user_id: str | None = None
@@ -63,7 +64,7 @@ class ResumeRequest(BaseModel):
     #//- payload đầu vào cho endpoint POST /api/agent/resume khi người dùng duyệt hoặc từ chối hitl
     approval_id: str = Field(..., min_length=1)
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     session_id: str = Field(..., min_length=1)
     decision: ApprovalDecision
     decided_by: str | None = None

@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 
 from app.analytics.usage_store import UsageRecorder
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.llm.contract import LLMGateway
 from app.memory.contract import MemoryCheckpointState, MemoryMessage
 from app.memory.short_term import validate_keyspace_segment
@@ -88,7 +89,7 @@ class BackgroundSummarizer:
     def lock_key(self, ctx: ExecutionContext) -> str:
         #//- khóa distributed lock cô lập theo đúng (project_code, tenant_id, session_id)
         project = validate_keyspace_segment(ctx.project_code, "project_code")
-        tenant = validate_keyspace_segment(ctx.tenant_id, "tenant_id", fallback="default")
+        tenant = validate_keyspace_segment(ctx.tenant_id, "tenant_id", fallback=DEFAULT_TENANT_ID)
         session = validate_keyspace_segment(ctx.session_id, "session_id")
         return f"{self._prefix}:{project}:{tenant}:cp_lock:{session}"
 

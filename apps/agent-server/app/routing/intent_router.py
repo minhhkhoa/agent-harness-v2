@@ -4,9 +4,10 @@ import time
 from dataclasses import dataclass
 
 from app.core.context import ExecutionContext
-from app.core.schemas import AccessLevel, RolePolicy
+from app.core.enums import AccessLevel, BuiltinToolName, IntentType, RoutingLayer, ToolAccessLevel
+from app.core.schemas import RolePolicy
 from app.routing.bm25 import BM25ToolIndex
-from app.routing.schemas import DialogueContext, IntentType, LocaleRules, RoutingDecision, ToolScore
+from app.routing.schemas import DialogueContext, LocaleRules, RoutingDecision, ToolScore
 from app.routing.text_utils import (
     detect_generic_entity,
     get_default_locale_rules,
@@ -47,21 +48,21 @@ def resolve_tool_routing_role(
     internal_roles = {r.strip().lower() for r in (role_policy.internal_roles if role_policy else []) if r and r.strip()}
 
     if role_code and role_code in admin_roles:
-        return "ADMIN"
+        return AccessLevel.ADMIN
     if role_code and role_code in internal_roles:
-        return "INTERNAL"
+        return AccessLevel.INTERNAL
     if role_policy is not None and role_code and role_policy.role_tool_access:
         for policy_role, levels in role_policy.role_tool_access.items():
             if policy_role.strip().lower() == role_code:
-                if "destructive" in levels:
-                    return "ADMIN"
-                if "write" in levels:
-                    return "INTERNAL"
-                return "PUBLIC"
+                if ToolAccessLevel.DESTRUCTIVE in levels:
+                    return AccessLevel.ADMIN
+                if ToolAccessLevel.WRITE in levels:
+                    return AccessLevel.INTERNAL
+                return AccessLevel.PUBLIC
     #//- chỉ fallback is_staff khi dự án chưa cấu hình internal_roles (đồng nhất với rbac tầng tool)
     if ctx.is_staff and not internal_roles:
-        return "INTERNAL"
-    return "PUBLIC"
+        return AccessLevel.INTERNAL
+    return AccessLevel.PUBLIC
 
 
 def _compile_patterns(patterns: list[str]) -> tuple[re.Pattern[str], ...]:
@@ -114,7 +115,7 @@ def _check_dialogue_state_continuation(
     normalized = normalize_text(query, do_strip_accents=rules.strip_accents)
     confirm_patterns = _compile_patterns(rules.confirmation_patterns)
     if _matches_any(normalized, confirm_patterns):
-        return dialogue.last_intent or "ACTION"
+        return dialogue.last_intent or IntentType.ACTION
     return None
 
 
@@ -201,7 +202,7 @@ def _merge_url_tool_scores(
     existing_names = {item.tool_name for item in existing}
     merged = list(existing)
     for tool in tools:
-        if tool.is_active and tool.name == "fetch_web_page" and tool.name not in existing_names:
+        if tool.is_active and tool.name == BuiltinToolName.FETCH_WEB_PAGE and tool.name not in existing_names:
             merged.append(
                 ToolScore(
                     tool_name=tool.name,
@@ -281,15 +282,15 @@ class IntentRouter:
             return _done(
                 continued_intent,
                 0.92,
-                "dialogue_state",
+                RoutingLayer.DIALOGUE_STATE,
                 "continued_pending_confirmation",
                 active_clauses=[raw_query] if raw_query else [],
             )
 
         if not raw_query:
             if dialogue and dialogue.has_image:
-                return _done("IMAGE_ANALYSIS", 0.95, "regex", "image_attached_empty_query")
-            return _done("CHITCHAT", 0.5, "fallback", "empty_query")
+                return _done(IntentType.IMAGE_ANALYSIS, 0.95, RoutingLayer.REGEX, "image_attached_empty_query")
+            return _done(IntentType.CHITCHAT, 0.5, RoutingLayer.FALLBACK, "empty_query")
 
         #//- chuẩn hóa, tách mệnh đề phủ định và nhận diện entity kỹ thuật chung
         compiled = self._get_compiled(rules)
@@ -304,9 +305,9 @@ class IntentRouter:
         #//- nếu toàn bộ câu chỉ là mệnh đề phủ định -> không tự đoán action, đẩy về KNOWLEDGE/fallback an toàn
         if not active_clauses:
             return _done(
-                "KNOWLEDGE",
+                IntentType.KNOWLEDGE,
                 0.45,
-                "regex",
+                RoutingLayer.REGEX,
                 "all_clauses_negated",
                 active_clauses=[],
                 entities=entities,
@@ -319,9 +320,9 @@ class IntentRouter:
         )
         if is_chitchat and not (dialogue and dialogue.has_image) and not entities and not negated_clauses:
             return _done(
-                "CHITCHAT",
+                IntentType.CHITCHAT,
                 0.95,
-                "regex",
+                RoutingLayer.REGEX,
                 "matched_chitchat_pattern",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -347,7 +348,7 @@ class IntentRouter:
             entities,
             do_strip_accents=rules.strip_accents,
         )
-        non_url_tool_scores = [item for item in tool_scores if item.tool_name != "fetch_web_page"]
+        non_url_tool_scores = [item for item in tool_scores if item.tool_name != BuiltinToolName.FETCH_WEB_PAGE]
         tool_scores = _merge_url_tool_scores(active_tools, tool_scores, entities)
         has_url = any(ent.startswith("url:") for ent in entities)
         #//- tránh nâng lên COMPLEX hoặc đè DATE khi chỉ khớp duy nhất 1 từ chung (vd: "ngay" lặp nhiều lần trong description)
@@ -359,7 +360,7 @@ class IntentRouter:
         #//- chỉ coi là ghép ảnh + hành động khi có tool ghi/xóa khớp trong bm25 (tránh đẩy câu đọc ảnh thuần sang COMPLEX)
         has_mutating_tool_match = any(
             (contract := tools_by_name.get(item.tool_name)) is not None
-            and contract.access_level in ("write", "destructive")
+            and contract.access_level in (ToolAccessLevel.WRITE, ToolAccessLevel.DESTRUCTIVE)
             for item in tool_scores
         )
 
@@ -373,9 +374,9 @@ class IntentRouter:
         )
         if signal_count >= 1:
             return _done(
-                "COMPLEX",
+                IntentType.COMPLEX,
                 0.85,
-                "regex" if not has_strong_tool_match else "bm25",
+                RoutingLayer.REGEX if not has_strong_tool_match else RoutingLayer.BM25,
                 "multiple_overlapping_signals",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -384,9 +385,9 @@ class IntentRouter:
 
         if has_image:
             return _done(
-                "IMAGE_ANALYSIS",
+                IntentType.IMAGE_ANALYSIS,
                 0.92,
-                "regex",
+                RoutingLayer.REGEX,
                 "matched_image_signal",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -395,9 +396,9 @@ class IntentRouter:
 
         if is_math:
             return _done(
-                "MATH",
+                IntentType.MATH,
                 0.9,
-                "regex",
+                RoutingLayer.REGEX,
                 "matched_math_pattern",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -407,9 +408,9 @@ class IntentRouter:
         #//- chỉ trả DATE khi không có hành động/tool nghiệp vụ đi kèm (ngày mai/25/12 trong câu action là tham số)
         if is_date and not (has_action and tool_scores) and not has_strong_tool_match:
             return _done(
-                "DATE",
+                IntentType.DATE,
                 0.88,
-                "regex",
+                RoutingLayer.REGEX,
                 "matched_date_pattern",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -419,9 +420,9 @@ class IntentRouter:
         #//- câu chứa url mà không khớp mạnh nhiều tool nội bộ -> ưu tiên KNOWLEDGE để kéo fetch_web_page
         if has_url and not non_url_tool_scores:
             return _done(
-                "KNOWLEDGE",
+                IntentType.KNOWLEDGE,
                 0.78,
-                "regex",
+                RoutingLayer.REGEX,
                 "url_detected_fetch_web",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -431,9 +432,9 @@ class IntentRouter:
         #//- nếu là câu hỏi thông tin/chính sách chiếm ưu thế thì ưu tiên KNOWLEDGE kể cả khi có từ khóa gần tool
         if is_knowledge or (is_inquiry and not has_strong_tool_match):
             return _done(
-                "KNOWLEDGE",
+                IntentType.KNOWLEDGE,
                 0.8 if is_knowledge else 0.72,
-                "regex",
+                RoutingLayer.REGEX,
                 "matched_knowledge_or_inquiry",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -443,18 +444,18 @@ class IntentRouter:
         if tool_scores:
             if is_inquiry:
                 return _done(
-                    "KNOWLEDGE",
+                    IntentType.KNOWLEDGE,
                     0.75,
-                    "bm25",
+                    RoutingLayer.BM25,
                     "inquiry_dominance_over_tool_match",
                     active_clauses=active_clauses,
                     entities=entities,
                     tool_scores=tool_scores,
                 )
             return _done(
-                "ACTION",
+                IntentType.ACTION,
                 min(0.95, 0.55 + tool_scores[0].score * 0.15),
-                "bm25",
+                RoutingLayer.BM25,
                 "matched_tool_bm25",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -466,9 +467,9 @@ class IntentRouter:
         query_tokens = set(tokenize(effective_text, do_strip_accents=rules.strip_accents))
         if has_action and vocab and (query_tokens & vocab):
             return _done(
-                "ACTION",
+                IntentType.ACTION,
                 0.55,
-                "vocab",
+                RoutingLayer.VOCAB,
                 "matched_action_verb_with_project_vocab",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -477,9 +478,9 @@ class IntentRouter:
 
         if has_url:
             return _done(
-                "KNOWLEDGE",
+                IntentType.KNOWLEDGE,
                 0.65,
-                "regex",
+                RoutingLayer.REGEX,
                 "url_detected_without_tool_match",
                 active_clauses=active_clauses,
                 entities=entities,
@@ -488,9 +489,9 @@ class IntentRouter:
 
         #//- không khớp tín hiệu rõ ràng -> báo trung thực confidence thấp + fallback để 5.3 xử lý an toàn
         return _done(
-            "COMPLEX",
+            IntentType.COMPLEX,
             0.25,
-            "fallback",
+            RoutingLayer.FALLBACK,
             "no_clear_signal_fallback",
             active_clauses=active_clauses,
             entities=entities,

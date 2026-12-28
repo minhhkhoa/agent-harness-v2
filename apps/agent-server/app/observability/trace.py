@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.schemas import ToolMetadata
 
 StepStatus = Literal["started", "completed", "error", "blocked"]
@@ -26,7 +27,7 @@ class TraceRecord(BaseModel):
     trace_id: str
     session_id: str
     project_code: str
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     channel: str = "api"
     agent_id: str | None = None
     user_id: str | None = None

@@ -8,6 +8,7 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.context import ExecutionContext
+from app.core.enums import ToolExecutionMode
 from app.core.http_client import BaseToolHttpClient
 from app.tools.builtin.ssrf_guard import SSRFBlockedError, validate_public_url
 from app.tools.circuit_breaker import BreakerKey, CircuitBreaker, TenantRateLimiter
@@ -60,7 +61,7 @@ class HttpToolExecutor:
                 raise ValueError(f"endpoint scheme không hợp lệ: {parsed.scheme}")
             return raw_endpoint
 
-        if contract.execution_mode != "proxy":
+        if contract.execution_mode != ToolExecutionMode.PROXY:
             raise ValueError(f"tool mode '{contract.execution_mode}' yêu cầu endpoint url tuyệt đối")
 
         raw_base_url = contract.metadata.get("base_url")
@@ -86,7 +87,7 @@ class HttpToolExecutor:
     ) -> dict[str, str]:
         #//- lọc bỏ header truy vết nội bộ và header chữ ký từ metadata (không phân biệt hoa thường)
         pass_through_token = (
-            get_pass_through_token() if contract.execution_mode == "proxy" else None
+            get_pass_through_token() if contract.execution_mode == ToolExecutionMode.PROXY else None
         )
         headers: dict[str, str] = {"Accept": "application/json"}
         raw_extra = contract.metadata.get("headers")
@@ -103,7 +104,7 @@ class HttpToolExecutor:
                 headers[k] = str(v)
 
         #//- chỉ gắn bộ header truy vết, pass-through token và chữ ký hmac khi ở chế độ proxy
-        if contract.execution_mode == "proxy":
+        if contract.execution_mode == ToolExecutionMode.PROXY:
             headers["X-Tenant-Id"] = ctx.tenant_id
             headers["x-session-id"] = ctx.session_id
             if ctx.staff_id:
@@ -223,7 +224,7 @@ class HttpToolExecutor:
 
         try:
             url = self._resolve_url(contract)
-            if contract.execution_mode == "direct":
+            if contract.execution_mode == ToolExecutionMode.DIRECT:
                 #//- chặn ssrf khi mode direct gọi tới url bên ngoài do metadata khai báo
                 url = await validate_public_url(url)
             method = (contract.method or "POST").strip().upper()

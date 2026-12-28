@@ -1,6 +1,7 @@
 #//- khai báo các api quản trị redis registry, ecosystem và crud policy theo API_CONTRACTS.md
 from fastapi import APIRouter, Depends, Query, Request
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import ConfigError, NotFoundError
 from app.core.registry import RedisRegistry
 from app.core.schemas import (
@@ -43,7 +44,7 @@ async def sync_metadata(
 @router.get("/ecosystem", response_model=EcosystemResponse)
 async def get_ecosystem(
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     registry: RedisRegistry = Depends(get_registry),
 ) -> EcosystemResponse:
     #//- trả về hệ sinh thái tài nguyên theo đúng cặp (project_code, tenant_id)
@@ -87,7 +88,7 @@ async def get_sync_status(
 async def get_agent(
     agent_id: str,
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     registry: RedisRegistry = Depends(get_registry),
 ) -> AgentMetadata:
     #//- lấy chi tiết 1 agent trong phạm vi (project_code, tenant_id)
@@ -101,7 +102,7 @@ async def get_agent(
 async def get_tool(
     tool_id: str,
     project_code: str = Query(..., min_length=1),
-    tenant_id: str = Query(default="default"),
+    tenant_id: str = Query(default=DEFAULT_TENANT_ID),
     registry: RedisRegistry = Depends(get_registry),
 ) -> ToolMetadata:
     #//- lấy chi tiết 1 tool trong phạm vi (project_code, tenant_id)

@@ -4,6 +4,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from app.core.enums import DEFAULT_TENANT_ID
 from app.observability.trace import TraceRecord, TraceStep
 
 FeedbackRating = Literal["up", "down"]
@@ -14,7 +15,7 @@ class TraceSnapshot(BaseModel):
     trace_id: str
     session_id: str
     project_code: str
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     channel: str = "api"
     agent_id: str | None = None
     user_id: str | None = None
@@ -100,7 +101,7 @@ def build_trace_snapshot(record: TraceRecord, full_reply: str | None = None) -> 
 class FeedbackCreateRequest(BaseModel):
     #//- payload gửi lên khi tạo feedback cho 1 lượt trả lời
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = Field(default="default")
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID)
     trace_id: str = Field(..., min_length=1)
     rating: FeedbackRating
     reason: str | None = Field(default=None, max_length=2000)
@@ -116,7 +117,7 @@ class FeedbackRecord(BaseModel):
     feedback_id: str
     trace_id: str
     project_code: str
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     rating: FeedbackRating
     reason: str | None = None
     corrected_answer: str | None = None
@@ -161,7 +162,7 @@ class GoldenCaseDTO(BaseModel):
     #//- 1 dòng test case xuất ra json/jsonl tương thích trực tiếp với evals/
     id: str
     project_code: str
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     query: str
     expected_intent: str | None = None
     expected_tools: list[str] = Field(default_factory=list)
@@ -200,7 +201,7 @@ class FeedbackStore(Protocol):
     async def list_feedback(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
         rating: FeedbackRating | None = None,
         has_correction: bool | None = None,
         limit: int = 50,
@@ -210,7 +211,7 @@ class FeedbackStore(Protocol):
     async def export_golden_dataset(
         self,
         project_code: str,
-        tenant_id: str = "default",
+        tenant_id: str = DEFAULT_TENANT_ID,
         rating: FeedbackRating | None = None,
         only_with_correction: bool = False,
         limit: int = 1000,

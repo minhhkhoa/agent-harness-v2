@@ -5,6 +5,7 @@ import logging
 from typing import Any, Awaitable, Callable
 
 from app.core.context import ExecutionContext
+from app.core.enums import IntentType, RagSkipReason
 from app.knowledge.contract import KnowledgeClient, KnowledgeSearchResult
 from app.routing.intent_router import IntentRouter
 
@@ -38,7 +39,7 @@ def is_chitchat_query(
         return True
     router = _get_intent_router(intent_router)
     decision = router.route(cleaned, ctx=ctx)
-    return decision.intent == "CHITCHAT" and decision.confidence >= min_confidence
+    return decision.intent == IntentType.CHITCHAT and decision.confidence >= min_confidence
 
 
 async def search_rag(
@@ -62,7 +63,7 @@ async def search_rag(
             "sources": [],
             "cache_hit": False,
             "healed_dataset_ids": {},
-            "skipped_reason": "empty_query",
+            "skipped_reason": RagSkipReason.EMPTY_QUERY,
             "latency_ms": 0.0,
         }
 
@@ -80,7 +81,7 @@ async def search_rag(
             "sources": [],
             "cache_hit": False,
             "healed_dataset_ids": {},
-            "skipped_reason": "chitchat",
+            "skipped_reason": RagSkipReason.CHITCHAT,
             "latency_ms": 0.0,
         }
 
@@ -93,7 +94,7 @@ async def search_rag(
             "sources": [],
             "cache_hit": False,
             "healed_dataset_ids": {},
-            "skipped_reason": "not_configured",
+            "skipped_reason": RagSkipReason.NOT_CONFIGURED,
             "latency_ms": 0.0,
         }
 

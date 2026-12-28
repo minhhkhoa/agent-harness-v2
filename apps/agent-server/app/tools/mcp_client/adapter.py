@@ -9,7 +9,7 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
-from app.core.schemas import ToolAccessLevel
+from app.core.enums import ToolAccessLevel, ToolExecutionMode, ToolSource
 from app.tools.contract import ToolContract
 from app.tools.mcp_client.schemas import MCPServerConfig
 
@@ -35,11 +35,11 @@ def _resolve_tool_access_level(
             else getattr(annotations, "readOnlyHint", None)
         )
         if destructive_hint is True:
-            return "destructive"
+            return ToolAccessLevel.DESTRUCTIVE
         if read_only_hint is True:
-            return "read"
+            return ToolAccessLevel.READ
         if read_only_hint is False:
-            return "write"
+            return ToolAccessLevel.WRITE
     return fallback
 
 
@@ -167,10 +167,10 @@ class MCPClientManager:
                     description=description,
                     input_schema=_extract_input_schema(remote_tool),
                     access_level=access_level,
-                    source="mcp",
-                    execution_mode="local",
+                    source=ToolSource.MCP,
+                    execution_mode=ToolExecutionMode.LOCAL,
                     timeout_seconds=config.timeout_seconds,
-                    requires_hitl=(access_level == "destructive"),
+                    requires_hitl=(access_level == ToolAccessLevel.DESTRUCTIVE),
                     project_code=config.project_code,
                     tenant_id=config.tenant_id,
                     metadata={

@@ -4,6 +4,7 @@ import time
 from typing import Any
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.tools.contract import ToolContract, ToolResult
 from app.tools.mcp_client.adapter import MCPClientManager
 from app.tools.mcp_client.schemas import MCPServerConfig
@@ -36,7 +37,7 @@ class MCPToolExecutor:
 
         owner_tenant = contract.normalized_tenant_id
         #//- tool gắn ở default được phép dùng chung cho cả default lẫn loc_* trong cùng project_code
-        if owner_tenant != "default" and ctx.tenant_id != owner_tenant:
+        if owner_tenant != DEFAULT_TENANT_ID and ctx.tenant_id != owner_tenant:
             return ToolResult(
                 ok=False,
                 tool_name=contract.name,

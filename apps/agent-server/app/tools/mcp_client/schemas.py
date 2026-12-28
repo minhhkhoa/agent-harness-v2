@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.core.schemas import ToolAccessLevel
+from app.core.enums import DEFAULT_TENANT_ID, ToolAccessLevel
 
 MCPTransport = Literal["stdio", "sse", "streamable_http"]
 
@@ -13,7 +13,7 @@ class MCPServerConfig(BaseModel):
     #//- tuyệt đối cấm end-user truyền command/args tùy ý
     server_id: str = Field(..., min_length=1, description="mã định danh duy nhất của mcp server")
     project_code: str = Field(..., min_length=1, description="mã dự án sở hữu kết nối mcp")
-    tenant_id: str = Field(default="default", description="mã tenant sở hữu kết nối mcp")
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID, description="mã tenant sở hữu kết nối mcp")
     transport: MCPTransport = Field(default="streamable_http", description="giao thức kết nối mcp")
     #//- cấu hình cho transport stdio (chỉ admin cấu hình)
     command: str | None = Field(default=None, description="lệnh thực thi cho transport stdio")
@@ -28,7 +28,7 @@ class MCPServerConfig(BaseModel):
         description="tiền tố đặt trước tên tool để tránh đè nhau khi gắn nhiều mcp server (vd: crm__)",
     )
     default_access_level: ToolAccessLevel = Field(
-        default="write",
+        default=ToolAccessLevel.WRITE,
         description="mức quyền fallback khi mcp tool không khai báo annotations (không mặc định read mù quáng)",
     )
     timeout_seconds: float = Field(default=30.0, gt=0)
@@ -47,9 +47,9 @@ class MCPServerConfig(BaseModel):
     def _normalize_tenant(cls, value: str | None) -> str:
         #//- chuẩn hóa tenant rỗng về default
         if value is None:
-            return "default"
+            return DEFAULT_TENANT_ID
         cleaned = value.strip() if isinstance(value, str) else str(value).strip()
-        return cleaned or "default"
+        return cleaned or DEFAULT_TENANT_ID
 
     @model_validator(mode="after")
     def _validate_transport_fields(self) -> "MCPServerConfig":

@@ -7,6 +7,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.schemas import AgentMetadata
 
 DEFAULT_TIMEZONE_FALLBACK = "UTC"
@@ -42,7 +43,7 @@ class PromptBuildInput(BaseModel):
     agent_description: str = ""
     system_prompt: str = ""
     project_code: str = Field(..., min_length=1)
-    tenant_id: str = "default"
+    tenant_id: str = DEFAULT_TENANT_ID
     channel: str = "api"
     channel_persona_override: str | None = None
     extra_instructions: list[str] = Field(default_factory=list)
@@ -137,7 +138,7 @@ class PromptBuilder:
             agent_description=data.agent_description.strip(),
             system_prompt=data.system_prompt.strip(),
             project_code=data.project_code.strip(),
-            tenant_id=(data.tenant_id or "default").strip() or "default",
+            tenant_id=(data.tenant_id or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID,
             channel=channel,
             channel_instruction=self.resolve_channel_persona(channel, data.channel_persona_override),
             timezone=tz_name,

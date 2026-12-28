@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 
 from app.authz.rbac import authorize_agent, authorize_tool_decision
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.core.errors import AppError
 from app.core.schemas import AgentMetadata, RolePolicy
 from app.runtime.graph_schemas import BUILTIN_VIRTUAL_WORKERS, StructuredHandoff
@@ -47,18 +48,18 @@ def _normalize_segment(value: str, field_name: str, allow_empty_default: str | N
 def _handoff_key(prefix: str, project_code: str, tenant_id: str, session_id: str) -> str:
     #//- tạo key redis cô lập tuyệt đối theo (project_code, tenant_id, session_id)
     project = _normalize_segment(project_code, "project_code")
-    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
     session = _normalize_segment(session_id, "session_id")
     return f"{prefix}:{project}:{tenant}:handoff:{session}"
 
 
 def _is_tenant_visible(ctx_tenant_id: str, resource_tenant_id: str | None) -> bool:
     #//- kiểm tra phạm vi hiển thị tài nguyên theo đúng quy tắc cô lập multi-tenant
-    current = (ctx_tenant_id or "default").strip() or "default"
-    owner = (resource_tenant_id or "default").strip() or "default"
-    if current == "default":
-        return owner == "default"
-    return owner in {current, "default"}
+    current = (ctx_tenant_id or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
+    owner = (resource_tenant_id or DEFAULT_TENANT_ID).strip() or DEFAULT_TENANT_ID
+    if current == DEFAULT_TENANT_ID:
+        return owner == DEFAULT_TENANT_ID
+    return owner in {current, DEFAULT_TENANT_ID}
 
 
 def validate_handoff(

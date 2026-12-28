@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID
 from app.knowledge.contract import KnowledgeSearchResult
 
 logger = logging.getLogger("agent_server.knowledge.cache")
@@ -25,7 +26,7 @@ def normalize_rag_query(query: str) -> str:
 
 def _normalize_tenant(tenant_id: str | None) -> str:
     value = (tenant_id or "").strip()
-    return value or "default"
+    return value or DEFAULT_TENANT_ID
 
 
 class RagCache:

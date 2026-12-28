@@ -3,13 +3,15 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.enums import DEFAULT_TENANT_ID
+
 
 class ExecutionContext(BaseModel):
     #//- ngữ cảnh thực thi bất biến cô lập chặt theo project_code và tenant_id
     model_config = ConfigDict(frozen=True)
 
     project_code: str = Field(..., min_length=1, description="mã dự án đang thực thi")
-    tenant_id: str = Field(default="default", description="mã chi nhánh hoặc default")
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID, description="mã chi nhánh hoặc default")
     user_id: str | None = Field(default=None, description="định danh người dùng")
     staff_id: str | None = Field(default=None, description="định danh nhân sự nếu có")
     role_code: str | None = Field(default=None, description="mã vai trò dùng cho rbac")
@@ -40,9 +42,9 @@ class ExecutionContext(BaseModel):
     def _normalize_tenant_id(cls, value: str | None) -> str:
         #//- chuẩn hóa tenant rỗng về default để tránh tách nhầm keyspace
         if value is None:
-            return "default"
+            return DEFAULT_TENANT_ID
         normalized = value.strip() if isinstance(value, str) else str(value).strip()
-        return normalized or "default"
+        return normalized or DEFAULT_TENANT_ID
 
     @field_validator("channel", mode="before")
     @classmethod

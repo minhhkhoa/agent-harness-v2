@@ -6,6 +6,7 @@ from typing import Any
 from redis.asyncio import Redis
 
 from app.core.context import ExecutionContext
+from app.core.enums import DEFAULT_TENANT_ID, ToolAccessLevel
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.runtime.graph_schemas import (
     PendingApproval,
@@ -57,7 +58,7 @@ def format_pending_approval_message(pending: PendingApproval | None) -> str:
 def _approval_key(prefix: str, project_code: str, tenant_id: str, approval_id: str) -> str:
     #//- tạo key redis cô lập theo (project_code, tenant_id, approval_id) chống injection dấu ':'
     project = _normalize_segment(project_code, "project_code")
-    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default="default")
+    tenant = _normalize_segment(tenant_id, "tenant_id", allow_empty_default=DEFAULT_TENANT_ID)
     aid = _normalize_segment(approval_id, "approval_id")
     return f"{prefix}:{project}:{tenant}:hitl:{aid}"
 
@@ -66,7 +67,7 @@ def requires_hitl_approval(contract: ToolContract | None) -> bool:
     #//- nguồn chân lý duy nhất kiểm tra tool có bắt buộc chờ duyệt hitl hay không
     if contract is None:
         return False
-    return bool(contract.requires_hitl or contract.access_level == "destructive")
+    return bool(contract.requires_hitl or contract.access_level == ToolAccessLevel.DESTRUCTIVE)
 
 
 def build_pending_approval(
