@@ -94,9 +94,9 @@
 
 ## 9. Knowledge Engine & RAG (Slice 8)
 
-- [ ] `apps/knowledge-server` (MarkItDown, Dual-Agent Generator/Verifier + Rule-based Fallback, 3-tier storage, Inspection API, Dynamic Knowledge LLM)
-- [ ] `KnowledgeClient` duy nhất trong `agent-server`
-- [ ] `search_rag` (parallel datasets, RAG cache, direct retrieval, chitchat guardrail, self-healing dataset ID)
+- [x] `apps/knowledge-server` (MarkItDown, Dual-Agent Generator/Verifier + Rule-based Fallback, 3-tier storage, Inspection API, Dynamic Knowledge LLM)
+- [x] `KnowledgeClient` duy nhất trong `agent-server`
+- [x] `search_rag` (parallel datasets, RAG cache, direct retrieval, chitchat guardrail, self-healing dataset ID)
 
 ## 10. Guardrails 4 Tầng (Slice 9)
 

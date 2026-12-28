@@ -15,7 +15,7 @@
 - [x] **Slice 5** — Intent Router 3 Tầng, Dynamic Tool Filtering & RBAC Tầng Tool
 - [x] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1
 - [x] **Slice 7** — Multi-Agent Graph, Virtual Team, Structured Handoff & HITL
-- [ ] **Slice 8** — Kết Nối `knowledge-server` / RAGFlow & Tool `search_rag`
+- [x] **Slice 8** — Kết Nối `knowledge-server` / RAGFlow & Tool `search_rag`
 - [ ] **Slice 9** — Guardrails Pipeline Hoàn Chỉnh (4 Tầng) & Audit Log
 - [ ] **Slice 10** — Plugin System & Long-Term Memory
 - [ ] **Slice 11** — OpenTelemetry/Langfuse, Caching, Playground Đầy Đủ & Shadow Run
