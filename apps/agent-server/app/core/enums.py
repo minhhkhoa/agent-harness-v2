@@ -1,5 +1,13 @@
 #//- tập trung các enum chuỗi (StrEnum) và hằng số đóng dùng chung toàn hệ thống (single source of truth)
-from enum import StrEnum
+from enum import Enum
+
+try:
+    from enum import StrEnum  # type: ignore[attr-defined]
+except ImportError:
+    class StrEnum(str, Enum):
+        #//- lớp tương thích StrEnum cho python 3.10 để không lỗi import
+        def __str__(self) -> str:
+            return str(self.value)
 
 #//- định danh tenant mặc định dùng cho cô lập dữ liệu và kế thừa phân cấp
 DEFAULT_TENANT_ID: str = "default"

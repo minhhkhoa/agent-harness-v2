@@ -105,12 +105,15 @@ class RagflowKnowledgeClient:
                 )
         return resolved
 
-    async def _list_remote_datasets(self) -> list[dict[str, Any]]:
-        #//- lấy danh sách dataset hiện có trên ragflow để đối chiếu khi self-healing
+    async def _list_remote_datasets(self, name: str | None = None) -> list[dict[str, Any]]:
+        #//- tra cứu dataset trên ragflow (ưu tiên lọc theo tên để không bị sót khi hệ thống >100 dataset)
+        params: dict[str, Any] = {"page_size": 100}
+        if name and name.strip():
+            params["name"] = name.strip()
         resp = await self._http.get(
             f"{self._ragflow_url}/api/v1/datasets",
             headers=self._ragflow_headers(),
-            params={"page_size": 100},
+            params=params,
             timeout=self._timeout,
         )
         if resp.status_code != 200:
@@ -204,27 +207,32 @@ class RagflowKnowledgeClient:
 
     async def _heal_and_retry(
         self,
+        ctx: ExecutionContext,
         query: str,
         missing_datasets: list[RagDatasetMetadata],
         top_k: int,
     ) -> tuple[list[KnowledgeChunk], dict[str, str], bool]:
-        #//- tự động ánh xạ lại dataset id theo tên và retry đúng 1 lần; trả thêm cờ lỗi để tránh cache kết quả thiếu
+        #//- tự động ánh xạ lại dataset id theo tên, retry đúng 1 lần và lưu id mới về redis
         named = [ds for ds in missing_datasets if (ds.name or "").strip()]
         if not named:
             return [], {}, True
 
-        try:
-            remote_datasets = await self._list_remote_datasets()
-        except Exception as exc:
-            logger.warning("[knowledge] self-healing lỗi khi lấy danh sách dataset: %s", exc)
-            return [], {}, True
+        unique_names = list(dict.fromkeys(ds.name.strip() for ds in named))
+        lookup_outcomes = await asyncio.gather(
+            *[self._list_remote_datasets(name=ds_name) for ds_name in unique_names],
+            return_exceptions=True,
+        )
 
         by_name: dict[str, str] = {}
-        for item in remote_datasets:
-            name = str(item.get("name") or "").strip()
-            ds_id = str(item.get("id") or "").strip()
-            if name and ds_id:
-                by_name[name] = ds_id
+        for ds_name, outcome in zip(unique_names, lookup_outcomes):
+            if isinstance(outcome, BaseException):
+                logger.warning("[knowledge] self-healing lỗi khi tìm dataset name=%s: %s", ds_name, outcome)
+                continue
+            for item in outcome:
+                name = str(item.get("name") or "").strip()
+                ds_id = str(item.get("id") or "").strip()
+                if name and ds_id:
+                    by_name[name] = ds_id
 
         healed_map: dict[str, str] = {}
         retry_targets: list[tuple[RagDatasetMetadata, str]] = []
@@ -248,6 +256,7 @@ class RagflowKnowledgeClient:
             return_exceptions=True,
         )
         recovered_chunks: list[KnowledgeChunk] = []
+        persisted_heals: list[tuple[str, str]] = []
         for (ds, new_id), outcome in zip(retry_targets, retry_results):
             if isinstance(outcome, BaseException):
                 heal_had_error = True
@@ -261,7 +270,27 @@ class RagflowKnowledgeClient:
             chunks, still_missing = outcome
             if still_missing:
                 heal_had_error = True
+            else:
+                persisted_heals.append((ds.id, new_id))
             recovered_chunks.extend(chunks)
+
+        #//- ghi đè lại dataset id mới vào redis registry để các lượt sau không bị 404 lặp lại
+        if persisted_heals and self._registry is not None and hasattr(self._registry, "replace_rag_dataset_id"):
+            for old_id, new_id in persisted_heals:
+                try:
+                    await self._registry.replace_rag_dataset_id(
+                        ctx.project_code,
+                        ctx.tenant_id,
+                        old_id,
+                        new_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[knowledge] lỗi lưu lại healed dataset id old=%s new=%s: %s",
+                        old_id,
+                        new_id,
+                        exc,
+                    )
         return recovered_chunks, healed_map, heal_had_error
 
     async def search(
@@ -336,6 +365,7 @@ class RagflowKnowledgeClient:
         healed_map: dict[str, str] = {}
         if missing_datasets:
             healed_chunks, healed_map, heal_had_error = await self._heal_and_retry(
+                ctx,
                 cleaned_query,
                 missing_datasets,
                 effective_top_k,

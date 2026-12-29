@@ -85,7 +85,13 @@ async def upload_document(
                 name=ds_title,
                 description=f"Dataset cho dự án {norm_project}, chi nhánh {norm_tenant}, kho {ds_title}",
             )
-            sync_dataset_to_redis(norm_project, norm_tenant, rag_ds_id)
+            sync_dataset_to_redis(
+                norm_project,
+                norm_tenant,
+                rag_ds_id,
+                name=ds_title,
+                description=f"Dataset cho dự án {norm_project}, chi nhánh {norm_tenant}, kho {ds_title}",
+            )
         except Exception as e:
             logger.error(f"[UPLOAD] Lỗi khởi tạo dataset trên RAGFlow: {e}")
             raise HTTPException(
@@ -95,7 +101,13 @@ async def upload_document(
     else:
         rag_ds_id = ds_record["dataset_id"]
         #//- đồng bộ lại vào redis cache phòng trường hợp redis bị restart hoặc mất cache
-        sync_dataset_to_redis(norm_project, norm_tenant, rag_ds_id)
+        sync_dataset_to_redis(
+            norm_project,
+            norm_tenant,
+            rag_ds_id,
+            name=ds_record.get("name") or ds_title,
+            description=ds_record.get("description") or "",
+        )
 
     #//- tạo tên hiển thị cho file với tiền tố nhận diện dự án và cơ sở/chi nhánh
     display_filename = f"{norm_project}_{norm_tenant}_{filename}"

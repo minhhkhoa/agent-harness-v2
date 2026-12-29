@@ -282,13 +282,25 @@ async def retrieval_test(
             if branch_ds:
                 b_id = branch_ds["dataset_id"]
                 dataset_ids.append(b_id)
-                sync_dataset_to_redis(norm_project, norm_tenant, b_id)
+                sync_dataset_to_redis(
+                    norm_project,
+                    norm_tenant,
+                    b_id,
+                    name=branch_ds.get("name") or "",
+                    description=branch_ds.get("description") or "",
+                )
         default_ds = get_dataset_by_tenant(norm_project, "default")
         if default_ds:
             d_id = default_ds["dataset_id"]
             if d_id not in dataset_ids:
                 dataset_ids.append(d_id)
-                sync_dataset_to_redis(norm_project, "default", d_id)
+                sync_dataset_to_redis(
+                    norm_project,
+                    "default",
+                    d_id,
+                    name=default_ds.get("name") or "",
+                    description=default_ds.get("description") or "",
+                )
 
     #//- 3. nếu vẫn không có dataset nào thì thông báo rõ ràng
     if not dataset_ids:

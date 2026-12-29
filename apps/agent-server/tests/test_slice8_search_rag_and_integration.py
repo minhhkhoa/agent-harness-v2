@@ -166,3 +166,73 @@ async def test_pre_rag_retriever_skips_chitchat_and_loads_knowledge() -> None:
     assert loaded is not None
     assert "8h đến 21h" in loaded
     assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pipeline_direct_agent_injects_pre_rag_in_sync_and_stream() -> None:
+    from app.core.schemas import AgentMetadata, EcosystemResponse
+    from app.llm.contract import LLMChunk, LLMResponse
+    from app.runtime.pipeline import ExecutionPipeline
+    from app.runtime.schemas import ChatRequest
+
+    captured_sync_messages: list[dict[str, Any]] = []
+    captured_stream_messages: list[dict[str, Any]] = []
+
+    class _StubRegistry:
+        async def get_ecosystem(self, project_code: str, tenant_id: str = "default") -> EcosystemResponse:
+            return EcosystemResponse(
+                project_code=project_code,
+                tenant_id=tenant_id,
+                agents=[
+                    AgentMetadata(
+                        id="faq_agent",
+                        name="FAQ Agent",
+                        description="Trả lời chính sách",
+                        system_prompt="Bạn là trợ lý chính sách.",
+                        access_level="PUBLIC",
+                        tenant_id="default",
+                    )
+                ],
+                tools=[],
+                rag_datasets=[],
+            )
+
+    class _StubGateway:
+        async def invoke(self, messages, tools=None, context=None, feature="default"):
+            captured_sync_messages.extend(messages)
+            return LLMResponse(content="Gói tiêu chuẩn giá 299.000đ/tháng.", model="stub")
+
+        async def stream(self, messages, tools=None, context=None, feature="default"):
+            captured_stream_messages.extend(messages)
+            yield LLMChunk(delta="Gói tiêu chuẩn giá 299.000đ/tháng.", model="stub")
+
+    fake_knowledge = _FakeKnowledgeClient(
+        chunks=[
+            KnowledgeChunk(
+                chunk_id="p1",
+                content="Gói tiêu chuẩn giá 299.000đ/tháng.",
+                score=0.95,
+                dataset_id="ds_pricing",
+                document_name="bang-gia.pdf",
+            )
+        ]
+    )
+    pipeline = ExecutionPipeline(
+        registry=_StubRegistry(),  # type: ignore[arg-type]
+        llm_gateway=_StubGateway(),  # type: ignore[arg-type]
+        knowledge_retriever=build_pre_rag_retriever(fake_knowledge),
+    )
+
+    req = ChatRequest(
+        project_code="demo",
+        tenant_id="default",
+        session_id="s-pre-rag",
+        message="Chính sách giá gói tiêu chuẩn là bao nhiêu?",
+    )
+    sync_res = await pipeline.run_sync(req)
+    assert "299.000đ" in sync_res.reply
+    assert any("299.000đ/tháng" in str(m.get("content", "")) for m in captured_sync_messages)
+
+    events = [ev async for ev in pipeline.run_stream(req)]
+    assert any(ev.event == "delta" and "299.000đ" in str(ev.data.get("delta", "")) for ev in events)
+    assert any("299.000đ/tháng" in str(m.get("content", "")) for m in captured_stream_messages)

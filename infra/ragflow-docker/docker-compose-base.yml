@@ -3,7 +3,7 @@ services:
     profiles:
       - elasticsearch
     image: elasticsearch:${STACK_VERSION}
-    container_name: agent-brain-ragflow-es
+    container_name: agent-harness-v2-ragflow-es
     ports:
       - "${ES_PORT:-1210}:9200"
     volumes:
@@ -37,7 +37,7 @@ services:
 
   minio:
     image: quay.io/minio/minio:RELEASE.2025-06-13T11-33-47Z
-    container_name: agent-brain-ragflow-minio
+    container_name: agent-harness-v2-ragflow-minio
     command: server --console-address ":9001" /data
     ports:
       - "${MINIO_PORT:-9410}:9000"
@@ -60,10 +60,10 @@ services:
 
 volumes:
   esdata01:
-    name: agent_brain_ragflow_esdata
+    name: agent_harness_v2_ragflow_esdata
     driver: local
   minio_data:
-    name: agent_brain_ragflow_minio
+    name: agent_harness_v2_ragflow_minio
     driver: local
 
 networks:

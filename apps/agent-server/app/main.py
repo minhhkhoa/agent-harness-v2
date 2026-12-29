@@ -173,6 +173,7 @@ def _build_lifespan(app_settings: Settings):
             app.state.trace_snapshot_store = trace_snapshot_store
             app.state.feedback_store = feedback_store
             app.state.approval_store = approval_store
+            app.state.rag_cache = rag_cache
             app.state.knowledge_client = knowledge_client
             app.state.tool_registry = tool_registry
             app.state.hitl_tool_runner = _registry_tool_runner
@@ -198,6 +199,7 @@ def _build_lifespan(app_settings: Settings):
             app.state.trace_snapshot_store = None
             app.state.feedback_store = None
             app.state.approval_store = None
+            app.state.rag_cache = None
             app.state.knowledge_client = None
             app.state.hitl_tool_runner = None
             app.state.pipeline = None

@@ -184,6 +184,27 @@ class RedisRegistry:
                 merged[ds_id] = RagDatasetMetadata.model_validate_json(raw_json)
         return sorted(merged.values(), key=lambda item: item.id)
 
+    async def replace_rag_dataset_id(
+        self,
+        project_code: str,
+        tenant_id: str,
+        old_id: str,
+        new_id: str,
+    ) -> bool:
+        #//- cập nhật bền vững dataset id sau self-healing ngay trên đúng tenant chứa bản ghi cũ
+        if not old_id or not new_id or old_id == new_id:
+            return False
+        for tid in reversed(self._visible_tenants(tenant_id)):
+            key = self._rag_key(project_code, tid)
+            raw_json = await self._redis.hget(key, old_id)
+            if raw_json is not None:
+                ds = RagDatasetMetadata.model_validate_json(raw_json)
+                updated = ds.model_copy(update={"id": new_id})
+                await self._redis.hdel(key, old_id)
+                await self._redis.hset(key, new_id, updated.model_dump_json())
+                return True
+        return False
+
     async def get_role_policy(self, project_code: str) -> RolePolicy | None:
         #//- đọc chính sách rbac riêng của project, không fallback chéo project khác
         raw_json = await self._redis.get(self._role_policy_key(project_code))

@@ -68,6 +68,21 @@ class _FakeRegistry:
                 merged[ds.id] = ds
         return list(merged.values())
 
+    async def replace_rag_dataset_id(
+        self,
+        project_code: str,
+        tenant_id: str,
+        old_id: str,
+        new_id: str,
+    ) -> bool:
+        for tid in ([tenant_id, "default"] if tenant_id != "default" else ["default"]):
+            items = self._data.get((project_code, tid), [])
+            for idx, ds in enumerate(items):
+                if ds.id == old_id:
+                    items[idx] = ds.model_copy(update={"id": new_id})
+                    return True
+        return False
+
 
 def _ctx(project: str = "demo", tenant: str = "default") -> ExecutionContext:
     return ExecutionContext(
@@ -260,12 +275,11 @@ async def test_full_failure_and_unhealable_dataset_do_not_cache() -> None:
 @pytest.mark.asyncio
 async def test_self_healing_dataset_id_retries_once() -> None:
     retrieval_calls: list[str] = []
-    list_calls = 0
+    list_names: list[str | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal list_calls
         if request.url.path == "/api/v1/datasets":
-            list_calls += 1
+            list_names.append(request.url.params.get("name"))
             return httpx.Response(
                 200,
                 json={"code": 0, "data": [{"id": "ds_new_id", "name": "Menu Chinh"}]},
@@ -292,11 +306,16 @@ async def test_self_healing_dataset_id_retries_once() -> None:
             http_client=http,
         )
         res = await client.search(_ctx(), "món đặc biệt")
-        assert list_calls == 1
+        assert list_names == ["Menu Chinh"]
         assert retrieval_calls == ["ds_stale_id", "ds_new_id"]
         assert res.healed_dataset_ids == {"ds_stale_id": "ds_new_id"}
         assert res.dataset_ids == ["ds_new_id"]
         assert [c.chunk_id for c in res.chunks] == ["h1"]
+
+        #//- lượt sau phải gọi thẳng ds_new_id đã lưu lại vào registry, không còn 404 ds_stale_id
+        res2 = await client.search(_ctx(), "món đặc biệt 2", use_cache=False)
+        assert retrieval_calls == ["ds_stale_id", "ds_new_id", "ds_new_id"]
+        assert res2.healed_dataset_ids == {}
 
 
 @pytest.mark.asyncio

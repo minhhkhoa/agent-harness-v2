@@ -494,6 +494,7 @@ class ExecutionPipeline:
         role_policy: RolePolicy | None = None,
         conversation_history: list[ChatMessage] | None = None,
         conversation_summary: str | None = None,
+        pre_rag_context: str | None = None,
     ) -> StructuredHandoff:
         #//- thực thi 1 db worker cô lập dùng chung cho cả run_sync và run_stream (bọc sẵn chốt hitl)
         worker_tools = self._merge_agent_tool_contracts(run_ctx, target_agent, tools_by_id)
@@ -524,6 +525,11 @@ class ExecutionPipeline:
             captured_approvals=captured,
         )
         worker_prompt = self._prompt_builder.from_agent_and_context(target_agent, run_ctx)
+        if pre_rag_context and pre_rag_context.strip():
+            worker_prompt = (
+                f"{worker_prompt}\n\n[Tri thức tự động nạp từ Pre-RAG]:\n"
+                f"{pre_rag_context.strip()}"
+            )
         selected_schemas = [
             {
                 "type": "function",
@@ -905,10 +911,12 @@ class ExecutionPipeline:
 
             async def _direct_agent_runner(
                 target_agent: AgentMetadata,
-                _state: AgentGraphState,
+                state: AgentGraphState,
                 run_ctx: ExecutionContext,
             ) -> str:
-                #//- tái sử dụng _run_db_worker khi direct_agent có tool khớp đã lọc qua intent/bm25 + rbac
+                #//- đọc ngữ cảnh pre-rag (nếu có) và tái sử dụng _run_db_worker khi direct_agent có tool khớp
+                raw_pre_rag = state.get("pre_rag_context")
+                pre_rag = raw_pre_rag.strip() if isinstance(raw_pre_rag, str) and raw_pre_rag.strip() else None
                 if self._tool_runner is not None and direct_selected_tools:
                     handoff = await self._run_db_worker(
                         gateway=meter,
@@ -922,6 +930,7 @@ class ExecutionPipeline:
                         role_policy=eco.role_policy,
                         conversation_history=merged_history,
                         conversation_summary=summary,
+                        pre_rag_context=pre_rag,
                     )
                     direct_handoffs_holder.append(handoff)
                     if handoff.status == "pending_approval":
@@ -935,8 +944,23 @@ class ExecutionPipeline:
                     if handoff.status == "denied":
                         return f"Không đủ quyền thực hiện thao tác: {handoff.error or 'denied'}."
                     return handoff.result_summary
+                direct_messages = list(llm_messages)
+                if pre_rag:
+                    if direct_messages and direct_messages[0].get("role") == "system":
+                        direct_messages[0] = {
+                            "role": "system",
+                            "content": f"{direct_messages[0].get('content', '')}\n\n[Tri thức tự động nạp từ Pre-RAG]:\n{pre_rag}",
+                        }
+                    else:
+                        direct_messages.insert(
+                            0,
+                            {
+                                "role": "system",
+                                "content": f"[Tri thức tự động nạp từ Pre-RAG]:\n{pre_rag}",
+                            },
+                        )
                 llm_out = await meter.invoke(
-                    llm_messages,
+                    direct_messages,
                     tools=None,
                     context=run_ctx,
                     feature=f"agent:{target_agent.id}",
@@ -1356,7 +1380,15 @@ class ExecutionPipeline:
                         collected.append(safe_text)
                         yield StreamEvent(event="delta", data={"delta": safe_text})
             elif self._tool_runner is not None and direct_selected_tools:
-                #//- nhánh direct_agent có tool khớp (vd: customer tra đơn) tái sử dụng _run_db_worker + hitl
+                #//- nhánh direct_agent có tool khớp (vd: customer tra đơn / hỏi tri thức): nạp pre-rag nếu bật rồi chạy _run_db_worker + hitl
+                stream_pre_rag: str | None = None
+                if not target_resolution.skip_pre_rag and self._knowledge_retriever is not None:
+                    try:
+                        rag_text = await self._knowledge_retriever(req.message, ctx)
+                        if isinstance(rag_text, str) and rag_text.strip():
+                            stream_pre_rag = rag_text.strip()
+                    except Exception as exc:
+                        logger.warning("[pre_rag_stream] trace=%s error=%s", ctx.trace_id, exc)
                 meter = _UsageCollectingGateway(gateway)
                 base_tool_runner = self._default_tool_runner()
                 handoff = await self._run_db_worker(
@@ -1371,6 +1403,7 @@ class ExecutionPipeline:
                     role_policy=eco.role_policy,
                     conversation_history=merged_history,
                     conversation_summary=summary,
+                    pre_rag_context=stream_pre_rag,
                 )
                 stream_handoffs = [handoff]
                 if handoff.status == "pending_approval":
@@ -1403,7 +1436,27 @@ class ExecutionPipeline:
                         collected.append(safe_text)
                         yield StreamEvent(event="delta", data={"delta": safe_text})
             else:
-                async for chunk in gateway.stream(llm_messages, tools=None, context=ctx, feature=f"agent:{agent.id}"):
+                stream_messages = list(llm_messages)
+                if not target_resolution.skip_pre_rag and self._knowledge_retriever is not None:
+                    try:
+                        rag_text = await self._knowledge_retriever(req.message, ctx)
+                        if isinstance(rag_text, str) and rag_text.strip():
+                            if stream_messages and stream_messages[0].get("role") == "system":
+                                stream_messages[0] = {
+                                    "role": "system",
+                                    "content": f"{stream_messages[0].get('content', '')}\n\n[Tri thức tự động nạp từ Pre-RAG]:\n{rag_text.strip()}",
+                                }
+                            else:
+                                stream_messages.insert(
+                                    0,
+                                    {
+                                        "role": "system",
+                                        "content": f"[Tri thức tự động nạp từ Pre-RAG]:\n{rag_text.strip()}",
+                                    },
+                                )
+                    except Exception as exc:
+                        logger.warning("[pre_rag_stream] trace=%s error=%s", ctx.trace_id, exc)
+                async for chunk in gateway.stream(stream_messages, tools=None, context=ctx, feature=f"agent:{agent.id}"):
                     if chunk.model:
                         model = chunk.model
                     if chunk.tier_name:

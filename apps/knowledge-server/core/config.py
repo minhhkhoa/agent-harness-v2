@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = Field(default="", validation_alias="CORS_ORIGINS")
 
     #//- kết nối redis cache lưu trữ ánh xạ dataset
-    REDIS_URL: str = "redis://localhost:6373/0"
+    REDIS_URL: str = "redis://localhost:6379/0"
 
     #//- kết nối mysql shadow database theo dõi tiến độ nạp tài liệu (không gán mật khẩu mặc định)
     MYSQL_HOST: str = "localhost"

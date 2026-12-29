@@ -1,0 +1,50 @@
+2026-12-29 09:16:32,628 INFO     23 data_sync_0 log path: /ragflow/logs/data_sync_0.log, log levels: {'peewee': 'WARNING', 'pdfminer': 'WARNING', 'root': 'INFO'}
+2026-12-29 09:16:32,632 INFO     23 
+  _____        _           _____
+ |  __ \      | |         / ____|
+ | |  | | __ _| |_ __ _  | (___  _   _ _ __   ___
+ | |  | |/ _` | __/ _` |  \___ \| | | | '_ \ / __|
+ | |__| | (_| | || (_| |  ____) | |_| | | | | (__
+ |_____/ \__,_|\__\__,_| |_____/ \__, |_| |_|\___|
+                                  __/ |
+                                 |___/
+    
+2026-12-29 09:16:32,636 INFO     23 RAGFlow version: v0.22.0
+2026-12-29 09:16:32,638 INFO     23 Current configs, from /ragflow/conf/service_conf.yaml:
+	ragflow: {'host': '0.0.0.0', 'http_port': 9380}
+	admin: {'host': '0.0.0.0', 'http_port': 9381}
+	mysql: {'name': 'agent_brain_db', 'user': 'root', 'password': '********', 'host': 'agent-harness-v2-mysql', 'port': 3306, 'max_connections': 900, 'stale_timeout': 300, 'max_allowed_packet': 1073741824}
+	minio: {'user': 'rag_flow', 'password': '********', 'host': 'minio:9000'}
+	es: {'hosts': 'http://es01:9200', 'username': 'elastic', 'password': '********'}
+	os: {'hosts': 'http://opensearch01:9201', 'username': 'admin', 'password': '********'}
+	infinity: {'uri': 'infinity:23817', 'db_name': 'default_db'}
+	redis: {'db': 1, 'password': '********', 'host': 'agent-harness-v2-redis:6379'}
+	user_default_llm: {'default_models': {'embedding_model': {'api_key': 'xxx', 'base_url': 'http://tei:80'}}}
+2026-12-29 09:16:32,644 WARNING  23 SECURITY WARNING: Using auto-generated SECRET_KEY. Generated key: 97585e67d89d98bd4a9243eefa3c7afd11772f85ddd396b9503447656deb7ef9
+2026-12-29 09:16:32,647 INFO     23 Use Elasticsearch http://es01:9200 as the doc engine.
+2026-12-29 09:16:32,829 INFO     23 GET http://es01:9200/ [status:200 duration:0.179s]
+2026-12-29 09:16:32,840 INFO     23 HEAD http://es01:9200/ [status:200 duration:0.008s]
+2026-12-29 09:16:32,846 INFO     23 Elasticsearch http://es01:9200 is healthy.
+2026-12-29 09:16:32,854 WARNING  23 Load term.freq FAIL!
+2026-12-29 09:16:32,863 WARNING  23 Realtime synonym is disabled, since no redis connection.
+2026-12-29 09:16:34,443 WARNING  23 Load term.freq FAIL!
+2026-12-29 09:16:34,475 WARNING  23 Realtime synonym is disabled, since no redis connection.
+2026-12-29 09:16:34,519 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:37,528 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:40,536 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:43,557 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:46,577 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:49,592 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:52,601 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:55,610 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:16:58,618 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:01,632 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:04,640 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:07,648 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:10,656 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:13,684 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:16,704 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:19,717 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:22,729 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:25,748 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")
+2026-12-29 09:17:28,776 WARNING  23 DB is not ready yet: (1146, "Table 'agent_brain_db.sync_logs' doesn't exist")

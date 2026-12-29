@@ -1,11 +1,13 @@
-#//- hạ tầng docker compose cho agent-harness-v2 (mặc định chỉ chạy redis; bật profile rag khi chạy knowledge-server + mysql)
+#//- hạ tầng docker compose cho agent-harness-v2 (mọi container dùng tiền tố agent-harness-v2-)
+name: agent-harness-v2
+
 services:
   redis:
     image: redis:7-alpine
     container_name: agent-harness-v2-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     command: ["redis-server", "--appendonly", "yes"]
@@ -13,6 +15,33 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
+      retries: 5
+    networks:
+      - agent_brain_net
+
+  #//- dịch vụ lõi agent-server kết nối redis và knowledge-server (đọc biến từ apps/agent-server/.env)
+  agent-server:
+    build:
+      context: ./apps/agent-server
+      dockerfile: Dockerfile
+    container_name: agent-harness-v2-agent-server
+    restart: unless-stopped
+    ports:
+      - "${AGENT_PORT:-8000}:8000"
+    env_file:
+      - path: ./apps/agent-server/.env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      KNOWLEDGE_SERVER_URL: ${KNOWLEDGE_SERVER_URL:-http://knowledge-server:4008}
+      RAGFLOW_API_URL: ${RAGFLOW_API_URL:-http://agent-harness-v2-ragflow-server:80}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
       retries: 5
     networks:
       - agent_brain_net
@@ -57,7 +86,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
-      RAGFLOW_API_URL: ${RAGFLOW_API_URL:-http://agent-brain-ragflow-server:80}
+      RAGFLOW_API_URL: ${RAGFLOW_API_URL:-http://agent-harness-v2-ragflow-server:80}
     depends_on:
       redis:
         condition: service_healthy

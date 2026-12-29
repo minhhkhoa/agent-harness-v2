@@ -35,10 +35,16 @@ def get_registry(request: Request) -> RedisRegistry:
 @router.post("/sync", response_model=SyncResult)
 async def sync_metadata(
     payload: SyncPayload,
+    request: Request,
     registry: RedisRegistry = Depends(get_registry),
 ) -> SyncResult:
-    #//- đồng bộ agent, tool, rag_datasets và policy vào redis
-    return await registry.sync(payload)
+    #//- đồng bộ agent, tool, rag_datasets và policy vào redis; xóa rag cache khi danh sách dataset thay đổi
+    result = await registry.sync(payload)
+    if payload.rag_datasets is not None:
+        rag_cache = getattr(request.app.state, "rag_cache", None)
+        if rag_cache is not None:
+            await rag_cache.invalidate_tenant(payload.project_code, payload.tenant_id)
+    return result
 
 
 @router.get("/ecosystem", response_model=EcosystemResponse)
