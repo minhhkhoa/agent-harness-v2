@@ -23,7 +23,11 @@ class Settings(BaseSettings):
     )
 
     #//- các secret và chuỗi kết nối bắt buộc nạp từ môi trường, không gán default nguy hiểm
-    api_key: str | None = Field(default=None, description="api key bảo vệ endpoint nội bộ")
+    api_key: str | None = Field(default=None, description="api key quản trị tổng (admin/playground) cho endpoint nội bộ")
+    client_api_keys: str | None = Field(
+        default=None,
+        description="json map project_code -> api_key (hoặc list api_key để rotate) cho chiều gọi vào từng dự án",
+    )
     logs_api_key: str | None = Field(default=None, description="api key riêng bảo vệ /api/logs/*")
     redis_url: str | None = Field(default=None, description="chuỗi kết nối redis")
 
