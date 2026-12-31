@@ -16,7 +16,7 @@
 - [x] **Slice 6** — Feedback Loop, Golden Dataset Export & Eval Suite v1
 - [x] **Slice 7** — Multi-Agent Graph, Virtual Team, Structured Handoff & HITL
 - [x] **Slice 8** — Kết Nối `knowledge-server` / RAGFlow & Tool `search_rag`
-- [ ] **Slice 9** — Guardrails Pipeline Hoàn Chỉnh (4 Tầng) & Audit Log
+- [ ] **Slice 9** — Guardrails Pipeline Hoàn Chỉnh (4 Tầng), Metadata Gate & Audit Log
 - [ ] **Slice 10** — Plugin System & Long-Term Memory
 - [ ] **Slice 11** — OpenTelemetry/Langfuse, Caching, Playground Đầy Đủ & Shadow Run
 
@@ -102,10 +102,10 @@
   - Dựng `KnowledgeClient` trong `agent-server` + tool `search_rag` (parallel datasets, RAG cache, direct retrieval, chitchat guardrail, self-healing dataset ID).
 - **Test nghiệm thu:** Nạp `.xlsx`/`.pdf` kiểm tra Verifier bắt sai số; verify Inspection API & RAG cache hit; Eval `KNOWLEDGE` (10 câu đúng số liệu + 5 câu chào hỏi không bắn RAG).
 
-### Slice 9 — Guardrails Pipeline Hoàn Chỉnh (4 Tầng) & Audit Log
+### Slice 9 — Guardrails Pipeline Hoàn Chỉnh (4 Tầng), Metadata Gate & Audit Log
 
-- **Phạm vi:** `guardrails_policy` động qua Redis; đủ 4 chốt: **Input Guard** (chuẩn hóa `normalize_for_guard` chống né regex) → **PII Vault** (`_luhn_valid` cho thẻ tín dụng, masking đệ quy `mask_messages` / `unmask_payload`, 3 chế độ `full`/`partial`/`keep_masked`) → **Tool Arg Guard** → **Output Guard** (cả sync và **`StreamingOutputGuardBuffer`** cho SSE) + **Audit Log** (không lưu raw secret).
-- **Test nghiệm thu:** Red-team Eval 25 case (injection, leak prompt/secret, SĐT/CCCD, tool arg độc hại); verify 3 chế độ unmask; kiểm tra false-positive thấp.
+- **Phạm vi:** `guardrails_policy` động qua Redis; đủ 4 chốt runtime: **Input Guard** (chuẩn hóa `normalize_for_guard` chống né regex) → **PII Vault** (`_luhn_valid` cho thẻ tín dụng, masking đệ quy `mask_messages` / `unmask_payload`, 3 chế độ `full`/`partial`/`keep_masked`) → **Tool Arg Guard** → **Output Guard** (cả sync và **`StreamingOutputGuardBuffer`** cho SSE) + **Metadata Gate & Prompt Hardening** (giới hạn độ dài/strip ký tự ẩn/quét injection trên `system_prompt`, `agent.description`, `tool.description` tại `POST /api/agent/sync`, escape thẻ XML cấu trúc trong `PromptBuilder`, bọc `<untrusted_data>` cho tool output & Pre-RAG chống indirect prompt injection) + **Audit Log** (ghi vết bảo mật & lịch sử sửa metadata, không lưu raw secret).
+- **Test nghiệm thu:** Red-team Eval 25 case (injection, indirect injection từ tool/metadata sync, phá thẻ XML, leak prompt/secret, SĐT/CCCD, tool arg độc hại); verify 3 chế độ unmask; kiểm tra false-positive thấp.
 
 ### Slice 10 — Plugin System & Long-Term Memory
 
